@@ -1,0 +1,197 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+import '../../features/admin/admin_console_screen.dart';
+import '../../features/auth/onboarding_screen.dart';
+import '../../features/auth/pending_approval_screen.dart';
+import '../../features/auth/welcome_screen.dart';
+import '../../features/complaints/raise_concern_screen.dart';
+import '../../features/complaints/track_concern_screen.dart';
+import '../../features/events/academic_calendar_screen.dart';
+import '../../features/events/event_detail_screen.dart';
+import '../../features/events/events_screen.dart';
+import '../../features/feed/feed_screen.dart';
+import '../../features/feed/my_posts_screen.dart';
+import '../../features/feed/post_detail_screen.dart';
+import '../../features/people/committee_detail_screen.dart';
+import '../../features/people/connections_screen.dart';
+import '../../features/people/people_screen.dart';
+import '../../features/people/person_profile_screen.dart';
+import '../../features/profile/edit_profile_screen.dart';
+import '../../features/profile/member_id_screen.dart';
+import '../../features/profile/profile_screen.dart';
+import '../../features/wall/wall_screen.dart';
+import '../models/models.dart';
+import '../providers/app_providers.dart';
+import '../widgets/app_shell.dart';
+
+final _rootNavigatorKey = GlobalKey<NavigatorState>();
+
+class _RouterNotifier extends ChangeNotifier {
+  _RouterNotifier(Ref ref) {
+    ref.listen<AsyncValue<AppUser?>>(currentUserProvider, (_, _) {
+      notifyListeners();
+    });
+  }
+}
+
+final appRouterProvider = Provider<GoRouter>((ref) {
+  final notifier = _RouterNotifier(ref);
+
+  return GoRouter(
+    navigatorKey: _rootNavigatorKey,
+    initialLocation: '/welcome',
+    refreshListenable: notifier,
+    redirect: (context, state) {
+      final userAsync = ref.read(currentUserProvider);
+      if (userAsync.isLoading) return null;
+      final user = userAsync.value;
+      final loc = state.matchedLocation;
+
+      if (user == null) {
+        return loc == '/welcome' ? null : '/welcome';
+      }
+      if (!user.onboardingComplete) {
+        return loc == '/onboarding' ? null : '/onboarding';
+      }
+      if (!user.approved) {
+        return loc == '/pending' ? null : '/pending';
+      }
+      if (loc == '/welcome' || loc == '/onboarding' || loc == '/pending') {
+        return '/feed';
+      }
+      return null;
+    },
+    routes: [
+      GoRoute(
+        path: '/welcome',
+        builder: (_, _) => const WelcomeScreen(),
+      ),
+      GoRoute(
+        path: '/onboarding',
+        builder: (_, _) => const OnboardingScreen(),
+      ),
+      GoRoute(
+        path: '/pending',
+        builder: (_, _) => const PendingApprovalScreen(),
+      ),
+      StatefulShellRoute.indexedStack(
+        builder: (_, _, shell) => AppShell(navigationShell: shell),
+        branches: [
+          StatefulShellBranch(
+            routes: [
+              GoRoute(
+                path: '/feed',
+                builder: (_, _) => const FeedScreen(),
+              ),
+            ],
+          ),
+          StatefulShellBranch(
+            routes: [
+              GoRoute(
+                path: '/people',
+                builder: (_, _) => const PeopleScreen(),
+              ),
+            ],
+          ),
+          StatefulShellBranch(
+            routes: [
+              GoRoute(
+                path: '/events',
+                builder: (_, _) => const EventsScreen(),
+              ),
+            ],
+          ),
+          StatefulShellBranch(
+            routes: [
+              GoRoute(
+                path: '/wall',
+                builder: (_, _) => const WallScreen(),
+              ),
+            ],
+          ),
+          StatefulShellBranch(
+            routes: [
+              GoRoute(
+                path: '/profile',
+                builder: (_, _) => const ProfileScreen(),
+              ),
+            ],
+          ),
+        ],
+      ),
+      GoRoute(
+        parentNavigatorKey: _rootNavigatorKey,
+        path: '/feed/post/:id',
+        builder: (_, state) => PostDetailScreen(
+          postId: state.pathParameters['id']!,
+        ),
+      ),
+      GoRoute(
+        parentNavigatorKey: _rootNavigatorKey,
+        path: '/people/committee/:id',
+        builder: (_, state) {
+          final member = state.extra as CommitteeMember;
+          return CommitteeDetailScreen(member: member);
+        },
+      ),
+      GoRoute(
+        parentNavigatorKey: _rootNavigatorKey,
+        path: '/people/user/:uid',
+        builder: (_, state) => PersonProfileScreen(
+          uid: state.pathParameters['uid']!,
+          initialUser: state.extra as AppUser?,
+        ),
+      ),
+      GoRoute(
+        parentNavigatorKey: _rootNavigatorKey,
+        path: '/people/connections',
+        builder: (_, _) => const ConnectionsScreen(),
+      ),
+      GoRoute(
+        parentNavigatorKey: _rootNavigatorKey,
+        path: '/events/detail/:id',
+        builder: (_, state) => EventDetailScreen(
+          event: state.extra as EventItem,
+        ),
+      ),
+      GoRoute(
+        parentNavigatorKey: _rootNavigatorKey,
+        path: '/events/calendar',
+        builder: (_, _) => const AcademicCalendarScreen(),
+      ),
+      GoRoute(
+        parentNavigatorKey: _rootNavigatorKey,
+        path: '/complaints/raise',
+        builder: (_, _) => const RaiseConcernScreen(),
+      ),
+      GoRoute(
+        parentNavigatorKey: _rootNavigatorKey,
+        path: '/complaints/track',
+        builder: (_, state) => TrackConcernScreen(
+          initialCode: state.extra as String?,
+        ),
+      ),
+      GoRoute(
+        parentNavigatorKey: _rootNavigatorKey,
+        path: '/profile/edit',
+        builder: (_, _) => const EditProfileScreen(),
+      ),
+      GoRoute(
+        parentNavigatorKey: _rootNavigatorKey,
+        path: '/profile/id-card',
+        builder: (_, _) => const MemberIdScreen(),
+      ),
+      GoRoute(
+        parentNavigatorKey: _rootNavigatorKey,
+        path: '/profile/my-posts',
+        builder: (_, _) => const MyPostsScreen(),
+      ),
+      GoRoute(
+        parentNavigatorKey: _rootNavigatorKey,
+        path: '/admin',
+        builder: (_, _) => const AdminConsoleScreen(),
+      ),
+    ],
+  );
+});
