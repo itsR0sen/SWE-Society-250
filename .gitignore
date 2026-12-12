@@ -12,6 +12,11 @@
 .swiftpm/
 migrate_working_dir/
 
+# Backend secrets, dependencies & local backups
+backend/.env
+backend/node_modules/
+backend/backups/
+
 # IntelliJ related
 *.iml
 *.ipr

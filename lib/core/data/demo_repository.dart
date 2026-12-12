@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import '../models/models.dart';
 import '../utils/formatters.dart';
 import 'app_repository.dart';
@@ -12,6 +13,11 @@ class DemoRepository implements AppRepository {
 
   AppUser? _currentUser;
   final List<AppUser> _users = [];
+  // Stores salted password digests only (never plaintext), keyed by lowercase email.
+  final Map<String, String> _passwordDigests = {};
+  final Map<String, String> _resetCodes = {}; // code -> lowercase email
+  final Set<String> _verifiedEmails = {};
+  String? lastDemoResetCode;
   final List<PostItem> _posts = [];
   final Map<String, Map<String, ReactionType>> _reactions = {}; // postId -> {uid: type}
   final Map<String, List<CommentItem>> _comments = {};
@@ -53,6 +59,35 @@ class DemoRepository implements AppRepository {
     if (startSignedIn) {
       _currentUser = _users.first;
     }
+    for (final u in _users) {
+      _verifiedEmails.add(u.email.toLowerCase());
+    }
+  }
+
+  /// Deterministic non-plaintext digest for local preview / tests only.
+  /// Production uses Firebase Auth (scrypt on Google servers).
+  String _digest(String email, String password) {
+    final bytes = utf8.encode('swe-demo-salt::${email.toLowerCase()}::$password');
+    int hash = 0x811c9dc5;
+    for (final b in bytes) {
+      hash ^= b;
+      hash = (hash * 0x01000193) & 0xffffffff;
+    }
+    return hash.toRadixString(16).padLeft(8, '0');
+  }
+
+  /// Helper for demo/tests to simulate clicking the verification link in email.
+  void markDemoEmailVerified(String email) {
+    final key = email.trim().toLowerCase();
+    _verifiedEmails.add(key);
+    final idx = _users.indexWhere((u) => u.email.toLowerCase() == key);
+    if (idx >= 0) {
+      _users[idx] = _users[idx].copyWith(emailVerified: true);
+      if (_currentUser?.email.toLowerCase() == key) {
+        _currentUser = _users[idx];
+      }
+    }
+    _notify();
   }
 
   void _notify() {
@@ -76,12 +111,150 @@ class DemoRepository implements AppRepository {
   @override
   Future<AppUser?> signInWithGoogle({bool asAlumni = false}) async {
     if (asAlumni) {
-      _currentUser = _users.firstWhere((u) => u.uid == 'alumni_1');
+      _currentUser = _users.firstWhere((u) => u.uid == 'alumni_1').copyWith(
+            lastSignInAt: DateTime.now(),
+            authProvider: 'google',
+            emailVerified: true,
+          );
     } else {
-      _currentUser = _users.firstWhere((u) => u.uid == 'demo_me');
+      _currentUser = _users.firstWhere((u) => u.uid == 'demo_me').copyWith(
+            lastSignInAt: DateTime.now(),
+            authProvider: 'google',
+            emailVerified: true,
+          );
     }
     _notify();
     return _currentUser;
+  }
+
+  @override
+  Future<AppUser?> registerWithEmailPassword({
+    required String name,
+    required String email,
+    required String password,
+    required UserType type,
+  }) async {
+    final key = email.trim().toLowerCase();
+    if (_users.any((u) => u.email.toLowerCase() == key)) {
+      throw const AuthFailure(
+        'email-already-in-use',
+        'An account already exists with this email. Sign in instead.',
+      );
+    }
+    final isSust = key.endsWith('@student.sust.edu');
+    final newUser = AppUser(
+      uid: 'u_${DateTime.now().microsecondsSinceEpoch}',
+      name: name.trim(),
+      email: email.trim(),
+      type: type,
+      approved: type == UserType.student && isSust,
+      onboardingComplete: false,
+      emailVerified: false,
+      authProvider: 'password',
+      lastSignInAt: DateTime.now(),
+    );
+    _users.add(newUser);
+    _passwordDigests[key] = _digest(key, password);
+    _currentUser = newUser;
+    _notify();
+    return newUser;
+  }
+
+  @override
+  Future<AppUser?> signInWithEmailPassword({
+    required String email,
+    required String password,
+  }) async {
+    final key = email.trim().toLowerCase();
+    final idx = _users.indexWhere((u) => u.email.toLowerCase() == key);
+    if (idx < 0) {
+      throw const AuthFailure('invalid-credential', 'Invalid email or password.');
+    }
+    final stored = _passwordDigests[key];
+    if (stored == null || stored != _digest(key, password)) {
+      throw const AuthFailure('invalid-credential', 'Invalid email or password.');
+    }
+    final signedIn = _users[idx].copyWith(
+      emailVerified: _verifiedEmails.contains(key),
+      authProvider: 'password',
+      lastSignInAt: DateTime.now(),
+    );
+    _users[idx] = signedIn;
+    _currentUser = signedIn;
+    _notify();
+    return signedIn;
+  }
+
+  @override
+  Future<void> sendEmailVerification() async {
+    if (_currentUser == null) {
+      throw const AuthFailure('not-signed-in', 'Please sign in first.');
+    }
+  }
+
+  @override
+  Future<bool> reloadAndCheckEmailVerified() async {
+    final cur = _currentUser;
+    if (cur == null) return false;
+    final verified = _verifiedEmails.contains(cur.email.toLowerCase());
+    if (verified != cur.emailVerified) {
+      final updated = cur.copyWith(emailVerified: verified);
+      final idx = _users.indexWhere((u) => u.uid == cur.uid);
+      if (idx >= 0) _users[idx] = updated;
+      _currentUser = updated;
+      _notify();
+    }
+    return verified;
+  }
+
+  @override
+  Future<void> sendPasswordResetEmail(String email) async {
+    final key = email.trim().toLowerCase();
+    if (_users.any((u) => u.email.toLowerCase() == key)) {
+      final code = AppFormatters.generateTrackingCode();
+      _resetCodes[code] = key;
+      lastDemoResetCode = code;
+    }
+  }
+
+  @override
+  Future<void> confirmPasswordReset({
+    required String code,
+    required String newPassword,
+  }) async {
+    final normalized = code.trim().toUpperCase();
+    final email = _resetCodes.remove(normalized);
+    if (email == null) {
+      throw const AuthFailure(
+        'invalid-action-code',
+        'This reset code is invalid or has expired. Request a new password reset email.',
+      );
+    }
+    _passwordDigests[email] = _digest(email, newPassword);
+  }
+
+  @override
+  Future<void> changePassword({
+    required String currentPassword,
+    required String newPassword,
+  }) async {
+    final cur = _currentUser;
+    if (cur == null) {
+      throw const AuthFailure('not-signed-in', 'Please sign in first.');
+    }
+    final key = cur.email.toLowerCase();
+    final stored = _passwordDigests[key];
+    if (stored != null && stored != _digest(key, currentPassword)) {
+      throw const AuthFailure('wrong-password', 'Current password is incorrect.');
+    }
+    _passwordDigests[key] = _digest(key, newPassword);
+  }
+
+  @override
+  Future<void> refreshSession() async {
+    final cur = _currentUser;
+    if (cur == null) return;
+    await reloadAndCheckEmailVerified();
   }
 
   @override

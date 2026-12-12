@@ -69,6 +69,12 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
   Future<void> _save() async {
     final u = ref.read(repositoryProvider).currentUser;
     if (u == null) return;
+    if (_nameCtrl.text.trim().length < 2) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Full name must be at least 2 characters.')),
+      );
+      return;
+    }
     setState(() => _saving = true);
     try {
       final skills = _skillsCtrl.text
@@ -98,6 +104,12 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
             ),
           );
       if (mounted) context.pop();
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not save profile. Try again.')),
+        );
+      }
     } finally {
       if (mounted) setState(() => _saving = false);
     }

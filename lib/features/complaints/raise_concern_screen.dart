@@ -57,6 +57,19 @@ class _RaiseConcernScreenState extends ConsumerState<RaiseConcernScreen> {
           _step = 3;
         });
       }
+    } on AuthFailure catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.message)));
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Could not submit concern. Check your connection.'),
+          ),
+        );
+      }
     } finally {
       if (mounted) setState(() => _submitting = false);
     }

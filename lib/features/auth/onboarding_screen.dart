@@ -84,8 +84,11 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     super.dispose();
   }
 
-  bool get _step0Valid =>
-      _nameCtrl.text.trim().isNotEmpty && _regCtrl.text.trim().isNotEmpty;
+  bool get _step0Valid {
+    if (_nameCtrl.text.trim().isEmpty) return false;
+    if (_type == UserType.faculty) return true;
+    return _regCtrl.text.trim().isNotEmpty;
+  }
 
   Future<void> _finish() async {
     final user = ref.read(repositoryProvider).currentUser;
@@ -95,7 +98,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
       final updated = user.copyWith(
         name: _nameCtrl.text.trim(),
         regNo: _regCtrl.text.trim(),
-        session: _session,
+        session: _type == UserType.faculty ? 'Faculty' : _session,
         type: _type,
         company: _companyCtrl.text.trim(),
         jobRole: _jobRoleCtrl.text.trim(),
@@ -113,6 +116,19 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
         onboardingComplete: true,
       );
       await ref.read(repositoryProvider).completeOnboarding(updated);
+    } on AuthFailure catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.message)));
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Could not save onboarding info. Please try again.'),
+          ),
+        );
+      }
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -202,8 +218,9 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
         const SizedBox(height: AppSpacing.lg),
         SegmentedBar<UserType>(
           items: const [
-            (UserType.student, 'Current student'),
+            (UserType.student, 'Student'),
             (UserType.alumni, 'Alumnus'),
+            (UserType.faculty, 'Faculty'),
           ],
           selected: _type,
           onChanged: (v) => setState(() => _type = v),
@@ -214,27 +231,38 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
           textCapitalization: TextCapitalization.words,
           decoration: const InputDecoration(labelText: 'Full name'),
         ),
-        const SizedBox(height: AppSpacing.md),
-        TextField(
-          controller: _regCtrl,
-          keyboardType: TextInputType.number,
-          style: AppTheme.tabular,
-          decoration: const InputDecoration(
-            labelText: 'Registration number',
-            hintText: 'e.g. 2022831042',
+        if (_type != UserType.faculty) ...[
+          const SizedBox(height: AppSpacing.md),
+          TextField(
+            controller: _regCtrl,
+            keyboardType: TextInputType.number,
+            style: AppTheme.tabular,
+            decoration: const InputDecoration(
+              labelText: 'Registration number',
+              hintText: 'e.g. 2022831042',
+            ),
           ),
-        ),
-        const SizedBox(height: AppSpacing.md),
-        DropdownButtonFormField<String>(
-          initialValue: _session,
-          decoration: const InputDecoration(labelText: 'Session / Batch'),
-          items: _sessions
-              .map((s) => DropdownMenuItem(value: s, child: Text(s)))
-              .toList(),
-          onChanged: (v) {
-            if (v != null) setState(() => _session = v);
-          },
-        ),
+          const SizedBox(height: AppSpacing.md),
+          DropdownButtonFormField<String>(
+            initialValue: _session,
+            decoration: const InputDecoration(labelText: 'Session / Batch'),
+            items: _sessions
+                .map((s) => DropdownMenuItem(value: s, child: Text(s)))
+                .toList(),
+            onChanged: (v) {
+              if (v != null) setState(() => _session = v);
+            },
+          ),
+        ] else ...[
+          const SizedBox(height: AppSpacing.md),
+          TextField(
+            controller: _jobRoleCtrl,
+            decoration: const InputDecoration(
+              labelText: 'Designation',
+              hintText: 'e.g. Associate Professor, Lecturer',
+            ),
+          ),
+        ],
       ];
 
   List<Widget> _buildStep1(TextTheme text) => [

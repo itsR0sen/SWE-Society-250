@@ -22,29 +22,44 @@ class AdminConsoleScreen extends ConsumerWidget {
       );
     }
 
-    final pendingPosts = ref.watch(pendingPostsProvider).value ?? const [];
-    final pendingAch = ref.watch(pendingAchievementsProvider).value ?? const [];
-    final allUsers = ref.watch(allUsersProvider).value ?? const [];
+    final isAdvisor = me.isAdvisor;
+    final showFullAdminQueues = me.isModeratorOrAbove && !isAdvisor;
+
+    final pendingPosts = showFullAdminQueues
+        ? (ref.watch(pendingPostsProvider).value ?? const [])
+        : const <PostItem>[];
+    final pendingAch = showFullAdminQueues
+        ? (ref.watch(pendingAchievementsProvider).value ?? const [])
+        : const <AchievementItem>[];
+    final allUsers = showFullAdminQueues
+        ? (ref.watch(allUsersProvider).value ?? const [])
+        : const <AppUser>[];
     final pendingAlumni =
         allUsers.where((u) => u.type == UserType.alumni && !u.approved).length;
-    final reports = ref.watch(reportsProvider).value ?? const [];
+    final reports = me.isModeratorOrAbove
+        ? (ref.watch(reportsProvider).value ?? const [])
+        : const <ReportItem>[];
     final complaints = me.canHandleComplaints
         ? (ref.watch(complaintsForHandlerProvider(me)).value ?? const [])
         : const <ComplaintItem>[];
     final openConcerns = complaints.where((c) => !c.isClosed).length;
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Admin console')),
+      appBar: AppBar(
+        title: Text(isAdvisor ? 'Advisor console' : 'Admin console'),
+      ),
       body: ListView(
         children: [
           Padding(
             padding: const EdgeInsets.all(AppSpacing.lg),
             child: Row(
               children: [
-                _StatTile(label: 'Posts', count: pendingPosts.length),
-                const SizedBox(width: AppSpacing.sm),
-                _StatTile(label: 'Alumni', count: pendingAlumni),
-                const SizedBox(width: AppSpacing.sm),
+                if (!isAdvisor) ...[
+                  _StatTile(label: 'Posts', count: pendingPosts.length),
+                  const SizedBox(width: AppSpacing.sm),
+                  _StatTile(label: 'Alumni', count: pendingAlumni),
+                  const SizedBox(width: AppSpacing.sm),
+                ],
                 _StatTile(label: 'Reports', count: reports.length),
                 if (me.canHandleComplaints) ...[
                   const SizedBox(width: AppSpacing.sm),
@@ -54,7 +69,7 @@ class AdminConsoleScreen extends ConsumerWidget {
             ),
           ),
           const Divider(),
-          if (me.isModeratorOrAbove) ...[
+          if (showFullAdminQueues) ...[
             ListTile(
               title: const Text('Post approval queue'),
               trailing: _CountChevron(count: pendingPosts.length),
@@ -90,6 +105,8 @@ class AdminConsoleScreen extends ConsumerWidget {
               ),
             ),
             const Divider(),
+          ],
+          if (me.isModeratorOrAbove) ...[
             ListTile(
               title: const Text('Reports queue'),
               trailing: _CountChevron(count: reports.length),
@@ -103,7 +120,7 @@ class AdminConsoleScreen extends ConsumerWidget {
             ListTile(
               title: const Text('Concerns inbox'),
               subtitle: Text(
-                me.isAdvisor
+                isAdvisor
                     ? 'All routes (Society & Advisor only)'
                     : 'Society grievance route',
               ),
@@ -126,36 +143,12 @@ class AdminConsoleScreen extends ConsumerWidget {
             trailing: const Icon(Icons.chevron_right),
             onTap: () => _showAddCalendarSheet(context, ref),
           ),
-          const Divider(),
-          ListTile(
-            title: const Text('Add committee member'),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => _showAddCommitteeSheet(context, ref),
-          ),
-          if (!ref.watch(repositoryProvider).isDemoMode) ...[
+          if (!isAdvisor) ...[
             const Divider(),
             ListTile(
-              title: const Text('Seed initial data to Firestore'),
-              subtitle:
-                  const Text('Populates sample committee, events, calendar & wall'),
-              trailing: const Icon(Icons.cloud_upload_outlined),
-              onTap: () async {
-                final ok = await showConfirmDialog(
-                  context,
-                  title: 'Seed initial data',
-                  message:
-                      'This writes sample committee, events, calendar, and achievements to Firestore.',
-                  confirmLabel: 'Seed',
-                );
-                if (ok) {
-                  await ref.read(repositoryProvider).seedInitialData();
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Initial data seeded')),
-                    );
-                  }
-                }
-              },
+              title: const Text('Add committee member'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => _showAddCommitteeSheet(context, ref),
             ),
           ],
         ],

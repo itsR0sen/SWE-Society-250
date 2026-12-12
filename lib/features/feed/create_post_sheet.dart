@@ -131,6 +131,17 @@ class _CreatePostSheetBodyState extends ConsumerState<_CreatePostSheetBody> {
             imageUrl: _showImage ? _imageCtrl.text : null,
           );
       if (mounted) Navigator.of(context).pop(true);
+    } on AuthFailure catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.message)));
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not submit post. Try again.')),
+        );
+      }
     } finally {
       if (mounted) setState(() => _submitting = false);
     }

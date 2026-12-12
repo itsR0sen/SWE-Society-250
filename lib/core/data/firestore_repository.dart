@@ -27,30 +27,79 @@ class FirestoreRepository implements AppRepository {
   @override
   AppUser? get currentUser => _cachedUser;
 
+  String _resolveProvider(User fbUser) {
+    for (final p in fbUser.providerData) {
+      if (p.providerId == 'google.com') return 'google';
+      if (p.providerId == 'password') return 'password';
+    }
+    return 'password';
+  }
+
+  AppUser _skeletonFromFirebaseUser(User fbUser, {UserType? preferredType}) {
+    final email = fbUser.email ?? '';
+    final isSust = email.toLowerCase().endsWith('@student.sust.edu');
+    final type = preferredType ?? (isSust ? UserType.student : UserType.alumni);
+    return AppUser(
+      uid: fbUser.uid,
+      name: fbUser.displayName ?? '',
+      email: email,
+      photoUrl: fbUser.photoURL ?? '',
+      type: type,
+      approved: type == UserType.student && isSust,
+      onboardingComplete: false,
+      emailVerified: fbUser.emailVerified,
+      authProvider: _resolveProvider(fbUser),
+      lastSignInAt: fbUser.metadata.lastSignInTime,
+    );
+  }
+
+  AuthFailure _mapAuthException(FirebaseAuthException e) {
+    final msg = switch (e.code) {
+      'email-already-in-use' =>
+        'An account already exists with this email. Sign in instead.',
+      'invalid-email' => 'Please enter a valid email address.',
+      'weak-password' =>
+        'Password is too weak. Use at least 8 characters with letters and numbers.',
+      'user-not-found' || 'wrong-password' || 'invalid-credential' =>
+        'Invalid email or password.',
+      'user-disabled' =>
+        'This account has been disabled. Contact the society admin.',
+      'too-many-requests' =>
+        'Too many attempts. Please wait a few minutes and try again.',
+      'network-request-failed' =>
+        'Network error. Check your internet connection and try again.',
+      'requires-recent-login' =>
+        'For your security, please sign out and sign back in before changing your password.',
+      'expired-action-code' || 'invalid-action-code' =>
+        'This reset code is invalid or has expired. Request a new password reset email.',
+      _ => e.message ?? 'Authentication failed. Please try again.',
+    };
+    return AuthFailure(e.code, msg);
+  }
+
   @override
   Stream<AppUser?> watchCurrentUser() {
-    return _auth.authStateChanges().asyncExpand((fbUser) {
+    // userChanges() emits on sign-in, sign-out, token refresh, and reload()
+    // so emailVerified and session updates propagate immediately.
+    return _auth.userChanges().asyncExpand((fbUser) {
       if (fbUser == null) {
         _cachedUser = null;
         return Stream.value(null);
       }
+      final provider = _resolveProvider(fbUser);
+      final lastSignIn = fbUser.metadata.lastSignInTime;
       return _db.collection('users').doc(fbUser.uid).snapshots().map((doc) {
         if (!doc.exists || doc.data() == null) {
-          final email = fbUser.email ?? '';
-          final isSust = email.toLowerCase().endsWith('@student.sust.edu');
-          final skeleton = AppUser(
-            uid: fbUser.uid,
-            name: fbUser.displayName ?? '',
-            email: email,
-            photoUrl: fbUser.photoURL ?? '',
-            type: isSust ? UserType.student : UserType.alumni,
-            approved: isSust,
-            onboardingComplete: false,
-          );
+          final skeleton = _skeletonFromFirebaseUser(fbUser);
           _cachedUser = skeleton;
           return skeleton;
         }
-        final user = AppUser.fromMap(doc.data()!);
+        final user = AppUser.fromMap(
+          doc.data()!,
+          emailVerified: fbUser.emailVerified,
+          authProvider: provider,
+          lastSignInAt: lastSignIn,
+        );
         _cachedUser = user;
         return user;
       });
@@ -59,40 +108,207 @@ class FirestoreRepository implements AppRepository {
 
   @override
   Future<AppUser?> signInWithGoogle({bool asAlumni = false}) async {
-    final google = GoogleSignIn.instance;
-    if (!_googleInitialized) {
-      await google.initialize();
-      _googleInitialized = true;
-    }
-    final account = await google.authenticate();
-    final idToken = account.authentication.idToken;
-    if (idToken == null) {
-      throw Exception('Google sign-in did not return an ID token.');
-    }
-    final cred = GoogleAuthProvider.credential(idToken: idToken);
-    final result = await _auth.signInWithCredential(cred);
-    final fbUser = result.user;
-    if (fbUser == null) return null;
+    try {
+      final google = GoogleSignIn.instance;
+      if (!_googleInitialized) {
+        await google.initialize();
+        _googleInitialized = true;
+      }
+      final account = await google.authenticate();
+      final idToken = account.authentication.idToken;
+      if (idToken == null) {
+        throw const AuthFailure(
+          'missing-id-token',
+          'Google sign-in did not return an ID token.',
+        );
+      }
+      final cred = GoogleAuthProvider.credential(idToken: idToken);
+      final result = await _auth.signInWithCredential(cred);
+      final fbUser = result.user;
+      if (fbUser == null) return null;
 
-    final doc = await _db.collection('users').doc(fbUser.uid).get();
-    if (doc.exists && doc.data() != null) {
-      _cachedUser = AppUser.fromMap(doc.data()!);
-      return _cachedUser;
-    }
+      final doc = await _db.collection('users').doc(fbUser.uid).get();
+      if (doc.exists && doc.data() != null) {
+        _cachedUser = AppUser.fromMap(
+          doc.data()!,
+          emailVerified: fbUser.emailVerified,
+          authProvider: _resolveProvider(fbUser),
+          lastSignInAt: fbUser.metadata.lastSignInTime,
+        );
+        return _cachedUser;
+      }
 
-    final email = fbUser.email ?? '';
-    final isSust = email.toLowerCase().endsWith('@student.sust.edu');
-    final initial = AppUser(
-      uid: fbUser.uid,
-      name: fbUser.displayName ?? '',
-      email: email,
-      photoUrl: fbUser.photoURL ?? '',
-      type: asAlumni ? UserType.alumni : (isSust ? UserType.student : UserType.alumni),
-      approved: !asAlumni && isSust,
-      onboardingComplete: false,
-    );
-    _cachedUser = initial;
-    return initial;
+      final initial = _skeletonFromFirebaseUser(
+        fbUser,
+        preferredType: asAlumni ? UserType.alumni : null,
+      );
+      _cachedUser = initial;
+      return initial;
+    } on FirebaseAuthException catch (e) {
+      throw _mapAuthException(e);
+    } on AuthFailure {
+      rethrow;
+    } catch (_) {
+      throw const AuthFailure(
+        'google-sign-in-failed',
+        'Google sign-in could not be completed. Please try again.',
+      );
+    }
+  }
+
+  @override
+  Future<AppUser?> registerWithEmailPassword({
+    required String name,
+    required String email,
+    required String password,
+    required UserType type,
+  }) async {
+    try {
+      final result = await _auth.createUserWithEmailAndPassword(
+        email: email.trim(),
+        password: password,
+      );
+      final fbUser = result.user;
+      if (fbUser == null) {
+        throw const AuthFailure('registration-failed', 'Could not create account.');
+      }
+      await fbUser.updateDisplayName(name.trim());
+      await fbUser.sendEmailVerification();
+      await fbUser.reload();
+      final refreshed = _auth.currentUser ?? fbUser;
+      final initial = _skeletonFromFirebaseUser(refreshed, preferredType: type)
+          .copyWith(name: name.trim());
+      _cachedUser = initial;
+      return initial;
+    } on FirebaseAuthException catch (e) {
+      throw _mapAuthException(e);
+    }
+  }
+
+  @override
+  Future<AppUser?> signInWithEmailPassword({
+    required String email,
+    required String password,
+  }) async {
+    try {
+      final result = await _auth.signInWithEmailAndPassword(
+        email: email.trim(),
+        password: password,
+      );
+      final fbUser = result.user;
+      if (fbUser == null) return null;
+
+      final doc = await _db.collection('users').doc(fbUser.uid).get();
+      if (doc.exists && doc.data() != null) {
+        _cachedUser = AppUser.fromMap(
+          doc.data()!,
+          emailVerified: fbUser.emailVerified,
+          authProvider: _resolveProvider(fbUser),
+          lastSignInAt: fbUser.metadata.lastSignInTime,
+        );
+        return _cachedUser;
+      }
+      final skeleton = _skeletonFromFirebaseUser(fbUser);
+      _cachedUser = skeleton;
+      return skeleton;
+    } on FirebaseAuthException catch (e) {
+      throw _mapAuthException(e);
+    }
+  }
+
+  @override
+  Future<void> sendEmailVerification() async {
+    final fbUser = _auth.currentUser;
+    if (fbUser == null) {
+      throw const AuthFailure('not-signed-in', 'Please sign in first.');
+    }
+    try {
+      await fbUser.sendEmailVerification();
+    } on FirebaseAuthException catch (e) {
+      throw _mapAuthException(e);
+    }
+  }
+
+  @override
+  Future<bool> reloadAndCheckEmailVerified() async {
+    final fbUser = _auth.currentUser;
+    if (fbUser == null) return false;
+    try {
+      await fbUser.reload();
+      final refreshed = _auth.currentUser;
+      if (refreshed == null) return false;
+      if (refreshed.emailVerified) {
+        // Force ID token refresh so Firestore rules see email_verified == true immediately.
+        await refreshed.getIdToken(true);
+      }
+      if (_cachedUser != null) {
+        _cachedUser = _cachedUser!.copyWith(emailVerified: refreshed.emailVerified);
+      }
+      return refreshed.emailVerified;
+    } on FirebaseAuthException catch (e) {
+      throw _mapAuthException(e);
+    }
+  }
+
+  @override
+  Future<void> sendPasswordResetEmail(String email) async {
+    try {
+      await _auth.sendPasswordResetEmail(email: email.trim());
+    } on FirebaseAuthException catch (e) {
+      // Do not leak whether an email is registered on user-not-found.
+      if (e.code == 'user-not-found') return;
+      throw _mapAuthException(e);
+    }
+  }
+
+  @override
+  Future<void> confirmPasswordReset({
+    required String code,
+    required String newPassword,
+  }) async {
+    try {
+      await _auth.confirmPasswordReset(
+        code: code.trim(),
+        newPassword: newPassword,
+      );
+    } on FirebaseAuthException catch (e) {
+      throw _mapAuthException(e);
+    }
+  }
+
+  @override
+  Future<void> changePassword({
+    required String currentPassword,
+    required String newPassword,
+  }) async {
+    final fbUser = _auth.currentUser;
+    final email = fbUser?.email;
+    if (fbUser == null || email == null) {
+      throw const AuthFailure('not-signed-in', 'Please sign in first.');
+    }
+    try {
+      final cred = EmailAuthProvider.credential(
+        email: email,
+        password: currentPassword,
+      );
+      await fbUser.reauthenticateWithCredential(cred);
+      await fbUser.updatePassword(newPassword);
+      await fbUser.getIdToken(true);
+    } on FirebaseAuthException catch (e) {
+      throw _mapAuthException(e);
+    }
+  }
+
+  @override
+  Future<void> refreshSession() async {
+    final fbUser = _auth.currentUser;
+    if (fbUser == null) return;
+    try {
+      await fbUser.reload();
+      await fbUser.getIdToken(true);
+    } on FirebaseAuthException catch (e) {
+      throw _mapAuthException(e);
+    }
   }
 
   @override
@@ -106,6 +322,10 @@ class FirestoreRepository implements AppRepository {
 
   @override
   Future<void> completeOnboarding(AppUser updatedUser) async {
+    final fbUser = _auth.currentUser;
+    if (fbUser != null && fbUser.emailVerified) {
+      await fbUser.getIdToken(true);
+    }
     final isSust = updatedUser.email.toLowerCase().endsWith('@student.sust.edu');
     final approved = updatedUser.type == UserType.student && isSust;
     final saved = updatedUser.copyWith(
@@ -113,6 +333,9 @@ class FirestoreRepository implements AppRepository {
       onboardingComplete: true,
     );
     await _db.collection('users').doc(saved.uid).set(saved.toMap());
+    if (fbUser != null && saved.name.isNotEmpty) {
+      await fbUser.updateDisplayName(saved.name);
+    }
     _cachedUser = saved;
   }
 
@@ -131,6 +354,10 @@ class FirestoreRepository implements AppRepository {
       'skills': updatedUser.skills.take(5).toList(),
       'links': updatedUser.links.toMap(),
     });
+    final fbUser = _auth.currentUser;
+    if (fbUser != null && updatedUser.name.isNotEmpty) {
+      await fbUser.updateDisplayName(updatedUser.name);
+    }
     _cachedUser = updatedUser;
   }
 

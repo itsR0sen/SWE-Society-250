@@ -1,6 +1,6 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 
-enum UserType { student, alumni }
+enum UserType { student, alumni, faculty }
 
 enum UserRole { user, committee, moderator, gs, advisor }
 
@@ -117,6 +117,10 @@ class AppUser {
   final List<String> skills;
   final SocialLinks links;
   final bool onboardingComplete;
+  /// Runtime auth session fields sourced from Firebase Auth (not trusted from Firestore).
+  final bool emailVerified;
+  final String authProvider; // 'password' | 'google'
+  final DateTime? lastSignInAt;
 
   const AppUser({
     required this.uid,
@@ -139,6 +143,9 @@ class AppUser {
     this.skills = const [],
     this.links = const SocialLinks(),
     this.onboardingComplete = false,
+    this.emailVerified = true,
+    this.authProvider = 'google',
+    this.lastSignInAt,
   });
 
   bool get isCommitteeOrAbove => role.index >= UserRole.committee.index;
@@ -160,6 +167,9 @@ class AppUser {
   }
 
   String get subtitle {
+    if (type == UserType.faculty) {
+      return jobRole.isNotEmpty ? '$jobRole · SWE Faculty' : 'Faculty · SWE Department';
+    }
     if (type == UserType.alumni) {
       final parts = [
         if (jobRole.isNotEmpty && company.isNotEmpty) '$jobRole at $company'
@@ -172,7 +182,12 @@ class AppUser {
     return session.isEmpty ? 'Student' : 'Student · $session';
   }
 
-  factory AppUser.fromMap(Map<String, dynamic> map) {
+  factory AppUser.fromMap(
+    Map<String, dynamic> map, {
+    bool emailVerified = true,
+    String authProvider = 'google',
+    DateTime? lastSignInAt,
+  }) {
     return AppUser(
       uid: (map['uid'] ?? '') as String,
       name: (map['name'] ?? '') as String,
@@ -180,7 +195,7 @@ class AppUser {
       photoUrl: (map['photoUrl'] ?? '') as String,
       regNo: (map['regNo'] ?? '') as String,
       session: (map['session'] ?? '') as String,
-      type: (map['type'] == 'alumni') ? UserType.alumni : UserType.student,
+      type: _parseUserType(map['type'] as String?),
       approved: (map['approved'] ?? false) as bool,
       isMember: (map['isMember'] ?? false) as bool,
       memberId: map['memberId'] as String?,
@@ -194,6 +209,9 @@ class AppUser {
       skills: List<String>.from((map['skills'] ?? const []) as List),
       links: SocialLinks.fromMap(map['links'] as Map<String, dynamic>?),
       onboardingComplete: (map['onboardingComplete'] ?? false) as bool,
+      emailVerified: emailVerified,
+      authProvider: authProvider,
+      lastSignInAt: lastSignInAt,
     );
   }
 
@@ -239,6 +257,9 @@ class AppUser {
     List<String>? skills,
     SocialLinks? links,
     bool? onboardingComplete,
+    bool? emailVerified,
+    String? authProvider,
+    DateTime? lastSignInAt,
   }) =>
       AppUser(
         uid: uid,
@@ -261,7 +282,16 @@ class AppUser {
         skills: skills ?? this.skills,
         links: links ?? this.links,
         onboardingComplete: onboardingComplete ?? this.onboardingComplete,
+        emailVerified: emailVerified ?? this.emailVerified,
+        authProvider: authProvider ?? this.authProvider,
+        lastSignInAt: lastSignInAt ?? this.lastSignInAt,
       );
+
+  static UserType _parseUserType(String? s) => switch (s) {
+        'alumni' => UserType.alumni,
+        'faculty' => UserType.faculty,
+        _ => UserType.student,
+      };
 
   static UserRole _parseRole(String? s) => switch (s) {
         'committee' => UserRole.committee,
@@ -815,4 +845,15 @@ class ReportItem {
         'reason': reason,
         'createdAt': Timestamp.fromDate(createdAt),
       };
+}
+
+/// User-facing authentication error mapped from FirebaseAuthException or validation.
+class AuthFailure implements Exception {
+  final String code;
+  final String message;
+
+  const AuthFailure(this.code, this.message);
+
+  @override
+  String toString() => message;
 }

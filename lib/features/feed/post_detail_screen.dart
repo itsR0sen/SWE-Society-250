@@ -43,6 +43,17 @@ class _PostDetailScreenState extends ConsumerState<PostDetailScreen> {
         _replyToId = null;
         _replyToName = null;
       });
+    } on AuthFailure catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.message)));
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not post comment. Try again.')),
+        );
+      }
     } finally {
       if (mounted) setState(() => _sending = false);
     }

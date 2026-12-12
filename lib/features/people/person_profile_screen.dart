@@ -70,10 +70,10 @@ class PersonProfileScreen extends ConsumerWidget {
                     Text(person.name, style: text.headlineMedium),
                     const SizedBox(height: 2),
                     Text(person.subtitle, style: text.bodySmall),
-                    if (person.memberId != null) ...[
+                    if (person.regNo.isNotEmpty) ...[
                       const SizedBox(height: 2),
                       Text(
-                        person.memberId!,
+                        person.regNo,
                         style: text.bodySmall?.merge(AppTheme.tabular),
                       ),
                     ],

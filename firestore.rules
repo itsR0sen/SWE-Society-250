@@ -5,6 +5,10 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
     function userDoc() {
       return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
     }
@@ -14,7 +18,7 @@ service cloud.firestore {
     }
 
     function isApproved() {
-      return hasUserDoc() && userDoc().approved == true;
+      return isEmailVerified() && hasUserDoc() && userDoc().approved == true;
     }
 
     function role() {
@@ -45,25 +49,26 @@ service cloud.firestore {
     match /users/{uid} {
       allow read: if isSignedIn() && (request.auth.uid == uid || isApproved());
 
-      allow create: if isSignedIn()
+      allow create: if isEmailVerified()
         && request.auth.uid == uid
         && request.resource.data.uid == uid
+        && request.resource.data.email == request.auth.token.email
         && request.resource.data.role == 'user'
         && request.resource.data.isMember == false
         && request.resource.data.memberId == null
         && (
-          // Verified SUST students are approved automatically; alumni await admin approval
+          // Verified SUST students are approved automatically; alumni & faculty await admin approval
           (request.resource.data.type == 'student'
             && request.auth.token.email.matches('.*@student\\.sust\\.edu$'))
           || request.resource.data.approved == false
         );
 
-      allow update: if isSignedIn() && (
+      allow update: if isEmailVerified() && (
         // User editing their own non-privileged profile fields
         (request.auth.uid == uid
           && !request.resource.data.diff(resource.data).affectedKeys()
-            .hasAny(['uid', 'role', 'isMember', 'approved', 'memberId']))
-        // Moderator / GS / Advisor can approve alumni, mark members, assign memberId
+            .hasAny(['uid', 'email', 'role', 'isMember', 'approved', 'memberId']))
+        // Moderator / GS / Advisor can approve alumni/faculty, mark members, assign memberId
         || (isModeratorOrAbove()
           && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['role'])
             || isGs() || isAdvisor()))

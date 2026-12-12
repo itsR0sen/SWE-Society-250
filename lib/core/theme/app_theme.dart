@@ -52,6 +52,17 @@ class AppTheme {
     fontFeatures: [FontFeature.tabularFigures()],
   );
 
+  static TextStyle mono({
+    double fontSize = 15,
+    FontWeight fontWeight = FontWeight.w400,
+    Color color = AppColors.ink,
+  }) =>
+      GoogleFonts.jetBrainsMono(
+        fontSize: fontSize,
+        fontWeight: fontWeight,
+        color: color,
+      ).merge(tabular);
+
   static ThemeData light() {
     final baseText = GoogleFonts.interTextTheme();
     final bengaliFont = GoogleFonts.notoSansBengali().fontFamily;
@@ -67,16 +78,18 @@ class AppTheme {
     }
 
     final textTheme = baseText.copyWith(
-      headlineLarge: t(28, FontWeight.w600, AppColors.ink, height: 1.2),
-      headlineMedium: t(22, FontWeight.w600, AppColors.ink, height: 1.25),
-      titleMedium: t(17, FontWeight.w600, AppColors.ink, height: 1.3),
-      titleSmall: t(15, FontWeight.w600, AppColors.ink, height: 1.35),
-      bodyLarge: t(15, FontWeight.w400, AppColors.ink, height: 1.45),
-      bodyMedium: t(15, FontWeight.w400, AppColors.ink, height: 1.45),
-      bodySmall: t(13, FontWeight.w400, AppColors.textSecondary, height: 1.35),
-      labelLarge: t(15, FontWeight.w600, AppColors.ink),
-      labelMedium: t(13, FontWeight.w600, AppColors.ink),
-      labelSmall: t(13, FontWeight.w400, AppColors.textSecondary),
+      headlineLarge: t(28, FontWeight.w600, AppColors.ink, height: 34 / 28)
+          .copyWith(letterSpacing: -0.3),
+      headlineMedium: t(22, FontWeight.w600, AppColors.ink, height: 28 / 22)
+          .copyWith(letterSpacing: -0.2),
+      titleMedium: t(17, FontWeight.w600, AppColors.ink, height: 24 / 17),
+      titleSmall: t(15, FontWeight.w600, AppColors.ink, height: 20 / 15),
+      bodyLarge: t(17, FontWeight.w400, AppColors.ink, height: 24 / 17),
+      bodyMedium: t(15, FontWeight.w400, AppColors.ink, height: 22 / 15),
+      bodySmall: t(13, FontWeight.w400, AppColors.textSecondary, height: 18 / 13),
+      labelLarge: t(15, FontWeight.w600, AppColors.ink, height: 20 / 15),
+      labelMedium: t(13, FontWeight.w600, AppColors.ink, height: 18 / 13),
+      labelSmall: t(13, FontWeight.w400, AppColors.textSecondary, height: 18 / 13),
     );
 
     return ThemeData(
@@ -96,19 +109,20 @@ class AppTheme {
       ),
       textTheme: textTheme,
       appBarTheme: AppBarTheme(
-        backgroundColor: AppColors.background,
+        backgroundColor: AppColors.surface,
         foregroundColor: AppColors.ink,
         elevation: 0,
         scrolledUnderElevation: 0,
         centerTitle: false,
-        titleTextStyle: t(22, FontWeight.w600, AppColors.ink),
+        titleTextStyle: t(22, FontWeight.w600, AppColors.ink, height: 28 / 22)
+            .copyWith(letterSpacing: -0.2),
         iconTheme: const IconThemeData(color: AppColors.ink, size: 24),
         shape: const Border(
-          bottom: BorderSide(color: AppColors.hairline, width: 1),
+          bottom: BorderSide(color: AppColors.divider, width: 1),
         ),
       ),
       dividerTheme: const DividerThemeData(
-        color: AppColors.hairline,
+        color: AppColors.divider,
         thickness: 1,
         space: 1,
       ),

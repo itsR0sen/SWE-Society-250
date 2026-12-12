@@ -2,8 +2,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../features/admin/admin_console_screen.dart';
+import '../../features/auth/forgot_password_screen.dart';
+import '../../features/auth/login_screen.dart';
 import '../../features/auth/onboarding_screen.dart';
 import '../../features/auth/pending_approval_screen.dart';
+import '../../features/auth/register_screen.dart';
+import '../../features/auth/verify_email_screen.dart';
 import '../../features/auth/welcome_screen.dart';
 import '../../features/complaints/raise_concern_screen.dart';
 import '../../features/complaints/track_concern_screen.dart';
@@ -17,6 +21,7 @@ import '../../features/people/committee_detail_screen.dart';
 import '../../features/people/connections_screen.dart';
 import '../../features/people/people_screen.dart';
 import '../../features/people/person_profile_screen.dart';
+import '../../features/profile/account_security_screen.dart';
 import '../../features/profile/edit_profile_screen.dart';
 import '../../features/profile/member_id_screen.dart';
 import '../../features/profile/profile_screen.dart';
@@ -24,6 +29,8 @@ import '../../features/wall/wall_screen.dart';
 import '../models/models.dart';
 import '../providers/app_providers.dart';
 import '../widgets/app_shell.dart';
+import '../widgets/common_widgets.dart';
+import '../widgets/swe_wordmark.dart';
 
 final _rootNavigatorKey = GlobalKey<NavigatorState>();
 
@@ -35,21 +42,45 @@ class _RouterNotifier extends ChangeNotifier {
   }
 }
 
+const _publicAuthRoutes = {
+  '/welcome',
+  '/login',
+  '/register',
+  '/forgot-password',
+};
+
+const _authGateRoutes = {
+  '/splash',
+  '/welcome',
+  '/login',
+  '/register',
+  '/forgot-password',
+  '/verify-email',
+  '/onboarding',
+  '/pending',
+};
+
 final appRouterProvider = Provider<GoRouter>((ref) {
   final notifier = _RouterNotifier(ref);
 
   return GoRouter(
     navigatorKey: _rootNavigatorKey,
-    initialLocation: '/welcome',
+    initialLocation: '/splash',
     refreshListenable: notifier,
     redirect: (context, state) {
       final userAsync = ref.read(currentUserProvider);
-      if (userAsync.isLoading) return null;
-      final user = userAsync.value;
       final loc = state.matchedLocation;
 
+      if (userAsync.isLoading) {
+        return loc == '/splash' ? null : '/splash';
+      }
+
+      final user = userAsync.value;
       if (user == null) {
-        return loc == '/welcome' ? null : '/welcome';
+        return _publicAuthRoutes.contains(loc) ? null : '/welcome';
+      }
+      if (!user.emailVerified) {
+        return loc == '/verify-email' ? null : '/verify-email';
       }
       if (!user.onboardingComplete) {
         return loc == '/onboarding' ? null : '/onboarding';
@@ -57,15 +88,41 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       if (!user.approved) {
         return loc == '/pending' ? null : '/pending';
       }
-      if (loc == '/welcome' || loc == '/onboarding' || loc == '/pending') {
+      // Role-based route protection for admin console.
+      if (loc.startsWith('/admin') && !user.isCommitteeOrAbove) {
+        return '/feed';
+      }
+      if (_authGateRoutes.contains(loc)) {
         return '/feed';
       }
       return null;
     },
     routes: [
       GoRoute(
+        path: '/splash',
+        builder: (_, _) => const _AuthSplashScreen(),
+      ),
+      GoRoute(
         path: '/welcome',
         builder: (_, _) => const WelcomeScreen(),
+      ),
+      GoRoute(
+        path: '/login',
+        builder: (_, _) => const LoginScreen(),
+      ),
+      GoRoute(
+        path: '/register',
+        builder: (_, _) => const RegisterScreen(),
+      ),
+      GoRoute(
+        path: '/forgot-password',
+        builder: (_, state) => ForgotPasswordScreen(
+          initialEmail: state.extra as String?,
+        ),
+      ),
+      GoRoute(
+        path: '/verify-email',
+        builder: (_, _) => const VerifyEmailScreen(),
       ),
       GoRoute(
         path: '/onboarding',
@@ -131,8 +188,22 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         parentNavigatorKey: _rootNavigatorKey,
         path: '/people/committee/:id',
         builder: (_, state) {
-          final member = state.extra as CommitteeMember;
-          return CommitteeDetailScreen(member: member);
+          final extra = state.extra;
+          if (extra is CommitteeMember) {
+            return CommitteeDetailScreen(member: extra);
+          }
+          final id = state.pathParameters['id']!;
+          final list = ref.read(committeeProvider).value ?? const [];
+          for (final m in list) {
+            if (m.id == id) return CommitteeDetailScreen(member: m);
+          }
+          return Scaffold(
+            appBar: AppBar(title: const Text('Committee')),
+            body: const EmptyStateView(
+              icon: Icons.person_off_outlined,
+              title: 'Committee member not found',
+            ),
+          );
         },
       ),
       GoRoute(
@@ -151,9 +222,24 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       GoRoute(
         parentNavigatorKey: _rootNavigatorKey,
         path: '/events/detail/:id',
-        builder: (_, state) => EventDetailScreen(
-          event: state.extra as EventItem,
-        ),
+        builder: (_, state) {
+          final extra = state.extra;
+          if (extra is EventItem) {
+            return EventDetailScreen(event: extra);
+          }
+          final id = state.pathParameters['id']!;
+          final list = ref.read(eventsProvider).value ?? const [];
+          for (final e in list) {
+            if (e.id == id) return EventDetailScreen(event: e);
+          }
+          return Scaffold(
+            appBar: AppBar(title: const Text('Event')),
+            body: const EmptyStateView(
+              icon: Icons.event_busy_outlined,
+              title: 'Event not found',
+            ),
+          );
+        },
       ),
       GoRoute(
         parentNavigatorKey: _rootNavigatorKey,
@@ -189,9 +275,39 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       ),
       GoRoute(
         parentNavigatorKey: _rootNavigatorKey,
+        path: '/profile/security',
+        builder: (_, _) => const AccountSecurityScreen(),
+      ),
+      GoRoute(
+        parentNavigatorKey: _rootNavigatorKey,
         path: '/admin',
         builder: (_, _) => const AdminConsoleScreen(),
       ),
     ],
   );
 });
+
+class _AuthSplashScreen extends StatelessWidget {
+  const _AuthSplashScreen();
+
+  @override
+  Widget build(BuildContext context) {
+    return const Scaffold(
+      backgroundColor: Colors.white,
+      body: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SweLogo(height: 84),
+            SizedBox(height: 24),
+            SizedBox(
+              width: 22,
+              height: 22,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

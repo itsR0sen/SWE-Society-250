@@ -8,8 +8,6 @@ import '../../core/widgets/common_widgets.dart';
 
 enum _PeopleTab { committee, members, alumni }
 
-enum _AlumniSort { newestBatch, oldestBatch, nameAZ }
-
 class PeopleScreen extends ConsumerStatefulWidget {
   const PeopleScreen({super.key});
 
@@ -22,203 +20,10 @@ class _PeopleScreenState extends ConsumerState<PeopleScreen> {
   final _searchCtrl = TextEditingController();
   String _query = '';
 
-  // Alumni filters
-  String? _batchFilter;
-  String? _domainFilter;
-  String? _locationFilter;
-  bool _mentorOnly = false;
-  _AlumniSort _sort = _AlumniSort.newestBatch;
-
   @override
   void dispose() {
     _searchCtrl.dispose();
     super.dispose();
-  }
-
-  void _resetAlumniFilters() {
-    setState(() {
-      _batchFilter = null;
-      _domainFilter = null;
-      _locationFilter = null;
-      _mentorOnly = false;
-      _sort = _AlumniSort.newestBatch;
-      _searchCtrl.clear();
-      _query = '';
-    });
-  }
-
-  void _openAlumniFilterSheet(List<AppUser> allAlumni) {
-    final batches = allAlumni
-        .map((a) => a.session)
-        .where((s) => s.isNotEmpty)
-        .toSet()
-        .toList()
-      ..sort((a, b) => b.compareTo(a));
-    final locations = allAlumni
-        .map((a) => a.location)
-        .where((s) => s.isNotEmpty)
-        .toSet()
-        .toList()
-      ..sort();
-    const domains = ['Software', 'ML/AI', 'Product', 'Research', 'Academia', 'Other'];
-
-    String? batch = _batchFilter;
-    String? domain = _domainFilter;
-    String? location = _locationFilter;
-    bool mentorOnly = _mentorOnly;
-    _AlumniSort sort = _sort;
-
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setSheetState) {
-          final previewCount = allAlumni.where((a) {
-            if (batch != null && a.session != batch) return false;
-            if (domain != null && a.domain != domain) return false;
-            if (location != null && a.location != location) return false;
-            if (mentorOnly && !a.openToMentor) return false;
-            return true;
-          }).length;
-
-          return SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
-              child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('Filter & sort',
-                        style: Theme.of(ctx).textTheme.headlineMedium),
-                    const SizedBox(height: AppSpacing.lg),
-                    Text('Batch', style: Theme.of(ctx).textTheme.titleSmall),
-                    const SizedBox(height: AppSpacing.sm),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        ChoiceChip(
-                          label: const Text('All'),
-                          selected: batch == null,
-                          onSelected: (_) => setSheetState(() => batch = null),
-                        ),
-                        for (final b in batches)
-                          ChoiceChip(
-                            label: Text(b),
-                            selected: batch == b,
-                            onSelected: (_) => setSheetState(
-                                () => batch = (batch == b ? null : b)),
-                          ),
-                      ],
-                    ),
-                    const SizedBox(height: AppSpacing.lg),
-                    Text('Domain', style: Theme.of(ctx).textTheme.titleSmall),
-                    const SizedBox(height: AppSpacing.sm),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        for (final d in domains)
-                          ChoiceChip(
-                            label: Text(d),
-                            selected: domain == d,
-                            onSelected: (_) => setSheetState(
-                                () => domain = (domain == d ? null : d)),
-                          ),
-                      ],
-                    ),
-                    if (locations.isNotEmpty) ...[
-                      const SizedBox(height: AppSpacing.lg),
-                      DropdownButtonFormField<String?>(
-                        initialValue: location,
-                        decoration: const InputDecoration(labelText: 'Location'),
-                        items: [
-                          const DropdownMenuItem(
-                              value: null, child: Text('Any location')),
-                          ...locations.map(
-                            (l) => DropdownMenuItem(value: l, child: Text(l)),
-                          ),
-                        ],
-                        onChanged: (v) => setSheetState(() => location = v),
-                      ),
-                    ],
-                    const SizedBox(height: AppSpacing.sm),
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: const Text('Open to mentoring'),
-                      value: mentorOnly,
-                      activeTrackColor: AppColors.primary,
-                      onChanged: (v) => setSheetState(() => mentorOnly = v),
-                    ),
-                    const Divider(),
-                    const SizedBox(height: AppSpacing.md),
-                    Text('Sort by', style: Theme.of(ctx).textTheme.titleSmall),
-                    RadioGroup<_AlumniSort>(
-                      groupValue: sort,
-                      onChanged: (v) {
-                        if (v != null) setSheetState(() => sort = v);
-                      },
-                      child: const Column(
-                        children: [
-                          RadioListTile<_AlumniSort>(
-                            contentPadding: EdgeInsets.zero,
-                            title: Text('Newest batch first'),
-                            value: _AlumniSort.newestBatch,
-                            activeColor: AppColors.primary,
-                          ),
-                          RadioListTile<_AlumniSort>(
-                            contentPadding: EdgeInsets.zero,
-                            title: Text('Oldest batch first'),
-                            value: _AlumniSort.oldestBatch,
-                            activeColor: AppColors.primary,
-                          ),
-                          RadioListTile<_AlumniSort>(
-                            contentPadding: EdgeInsets.zero,
-                            title: Text('Name A–Z'),
-                            value: _AlumniSort.nameAZ,
-                            activeColor: AppColors.primary,
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: AppSpacing.md),
-                    Row(
-                      children: [
-                        TextButton(
-                          onPressed: () {
-                            Navigator.of(ctx).pop();
-                            _resetAlumniFilters();
-                          },
-                          child: const Text('Reset'),
-                        ),
-                        const SizedBox(width: AppSpacing.md),
-                        Expanded(
-                          child: FilledButton(
-                            onPressed: () {
-                              setState(() {
-                                _batchFilter = batch;
-                                _domainFilter = domain;
-                                _locationFilter = location;
-                                _mentorOnly = mentorOnly;
-                                _sort = sort;
-                              });
-                              Navigator.of(ctx).pop();
-                            },
-                            child: Text('Show $previewCount results'),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          );
-        },
-      ),
-    );
   }
 
   @override
@@ -357,7 +162,6 @@ class _PeopleScreenState extends ConsumerState<PeopleScreen> {
                 u.uid != me?.uid &&
                 (_query.isEmpty ||
                     u.name.toLowerCase().contains(_query) ||
-                    u.regNo.toLowerCase().contains(_query) ||
                     u.session.toLowerCase().contains(_query)))
             .toList()
           ..sort((a, b) => b.session.compareTo(a.session));
@@ -376,7 +180,7 @@ class _PeopleScreenState extends ConsumerState<PeopleScreen> {
                 controller: _searchCtrl,
                 onChanged: (v) => setState(() => _query = v.trim().toLowerCase()),
                 decoration: const InputDecoration(
-                  hintText: 'Search name, reg no, or session',
+                  hintText: 'Search by name or session/batch',
                   prefixIcon: Icon(Icons.search),
                   isDense: true,
                 ),
@@ -474,7 +278,7 @@ class _PeopleScreenState extends ConsumerState<PeopleScreen> {
       leading: AppAvatar(name: person.name, photoUrl: person.photoUrl, size: 48),
       title: Text(person.name, style: Theme.of(context).textTheme.titleSmall),
       subtitle: Text(
-        person.memberId ?? person.regNo,
+        person.regNo,
         style: Theme.of(context).textTheme.bodySmall?.merge(AppTheme.tabular),
       ),
       trailing: trailing,
@@ -495,108 +299,50 @@ class _PeopleScreenState extends ConsumerState<PeopleScreen> {
             .toList();
 
         final filtered = allAlumni.where((a) {
-          if (_batchFilter != null && a.session != _batchFilter) return false;
-          if (_domainFilter != null && a.domain != _domainFilter) return false;
-          if (_locationFilter != null && a.location != _locationFilter) {
-            return false;
-          }
-          if (_mentorOnly && !a.openToMentor) return false;
           if (_query.isNotEmpty) {
             final match = a.name.toLowerCase().contains(_query) ||
-                a.company.toLowerCase().contains(_query) ||
-                a.jobRole.toLowerCase().contains(_query);
+                a.session.toLowerCase().contains(_query);
             if (!match) return false;
           }
           return true;
-        }).toList();
-
-        filtered.sort((a, b) => switch (_sort) {
-              _AlumniSort.newestBatch => b.session.compareTo(a.session),
-              _AlumniSort.oldestBatch => a.session.compareTo(b.session),
-              _AlumniSort.nameAZ => a.name.compareTo(b.name),
-            });
+        }).toList()
+          ..sort((a, b) => b.session.compareTo(a.session));
 
         final grouped = <String, List<AppUser>>{};
         for (final a in filtered) {
-          final key = _sort == _AlumniSort.nameAZ
-              ? 'All batches'
-              : (a.session.isEmpty ? 'Other' : a.session);
+          final key = a.session.isEmpty ? 'Other' : a.session;
           grouped.putIfAbsent(key, () => []).add(a);
         }
-
-        final hasActiveFilter = _batchFilter != null ||
-            _domainFilter != null ||
-            _locationFilter != null ||
-            _mentorOnly;
 
         return Column(
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(
-                AppSpacing.lg,
-                AppSpacing.lg,
-                AppSpacing.lg,
-                AppSpacing.sm,
-              ),
+              padding: const EdgeInsets.all(AppSpacing.lg),
               child: TextField(
                 controller: _searchCtrl,
                 onChanged: (v) => setState(() => _query = v.trim().toLowerCase()),
                 decoration: const InputDecoration(
-                  hintText: 'Search name or company',
+                  hintText: 'Search by name or session/batch',
                   prefixIcon: Icon(Icons.search),
                   isDense: true,
                 ),
               ),
             ),
-            SizedBox(
-              height: 44,
-              child: ListView(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
-                children: [
-                  ActionChip(
-                    avatar: const Icon(Icons.tune, size: 16),
-                    label: Text(hasActiveFilter ? 'Filters (active)' : 'Filter & sort'),
-                    backgroundColor:
-                        hasActiveFilter ? AppColors.ink : AppColors.surface,
-                    labelStyle: TextStyle(
-                      color: hasActiveFilter ? Colors.white : AppColors.ink,
-                    ),
-                    onPressed: () => _openAlumniFilterSheet(allAlumni),
-                  ),
-                  if (_batchFilter != null) ...[
-                    const SizedBox(width: 8),
-                    InputChip(
-                      label: Text('Batch: $_batchFilter'),
-                      onDeleted: () => setState(() => _batchFilter = null),
-                    ),
-                  ],
-                  if (_domainFilter != null) ...[
-                    const SizedBox(width: 8),
-                    InputChip(
-                      label: Text(_domainFilter!),
-                      onDeleted: () => setState(() => _domainFilter = null),
-                    ),
-                  ],
-                  if (_mentorOnly) ...[
-                    const SizedBox(width: 8),
-                    InputChip(
-                      label: const Text('Mentoring'),
-                      onDeleted: () => setState(() => _mentorOnly = false),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-            const SizedBox(height: AppSpacing.sm),
             const Divider(),
             Expanded(
               child: filtered.isEmpty
                   ? EmptyStateView(
                       icon: Icons.school_outlined,
-                      title: 'No alumni match these filters',
-                      actionLabel: 'Reset filters',
-                      onAction: _resetAlumniFilters,
+                      title: 'No alumni found',
+                      actionLabel: _query.isNotEmpty ? 'Clear search' : null,
+                      onAction: _query.isNotEmpty
+                          ? () {
+                              setState(() {
+                                _searchCtrl.clear();
+                                _query = '';
+                              });
+                            }
+                          : null,
                     )
                   : ListView(
                       children: [

@@ -29,8 +29,9 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
     final postsAsync = ref.watch(livePostsProvider);
 
     return Scaffold(
+      backgroundColor: AppColors.surface,
       appBar: AppBar(
-        title: const SweWordmark(height: 22),
+        title: const SweWordmark(height: 21),
         actions: [
           if (user != null)
             IconButton(
@@ -271,7 +272,20 @@ class PostRow extends ConsumerWidget {
     return InkWell(
       onTap: onOpenDetail,
       child: Container(
-        color: post.pinned ? AppColors.surface2 : AppColors.background,
+        margin: post.pinned && !expanded
+            ? const EdgeInsets.fromLTRB(
+                AppSpacing.lg,
+                AppSpacing.md,
+                AppSpacing.lg,
+                AppSpacing.md,
+              )
+            : EdgeInsets.zero,
+        decoration: post.pinned && !expanded
+            ? BoxDecoration(
+                color: AppColors.surface2,
+                borderRadius: BorderRadius.circular(AppRadius.md),
+              )
+            : const BoxDecoration(color: AppColors.surface),
         padding: const EdgeInsets.all(AppSpacing.lg),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -344,10 +358,17 @@ class PostRow extends ConsumerWidget {
             const SizedBox(height: AppSpacing.md),
             Text(
               post.text,
-              style: text.bodyLarge,
+              style: text.bodyMedium,
               maxLines: expanded ? null : 4,
               overflow: expanded ? null : TextOverflow.ellipsis,
             ),
+            if (!expanded && post.text.length > 180) ...[
+              const SizedBox(height: AppSpacing.xs),
+              Text(
+                'See more',
+                style: text.labelMedium?.copyWith(color: AppColors.primary),
+              ),
+            ],
             if (post.linkUrl != null && post.linkUrl!.isNotEmpty) ...[
               const SizedBox(height: AppSpacing.sm),
               InkWell(
@@ -416,22 +437,8 @@ class PostRow extends ConsumerWidget {
                 const SizedBox(width: AppSpacing.lg),
                 _ActionChip(
                   icon: Icons.chat_bubble_outline,
-                  label: '${post.commentCount}',
+                  label: 'Comment · ${post.commentCount}',
                   onTap: onOpenDetail,
-                ),
-                const Spacer(),
-                _ActionChip(
-                  icon: Icons.share_outlined,
-                  label: 'Share',
-                  onTap: () {
-                    Clipboard.setData(
-                      ClipboardData(
-                          text: '${post.authorName}: ${post.text}'),
-                    );
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Copied to clipboard')),
-                    );
-                  },
                 ),
               ],
             ),

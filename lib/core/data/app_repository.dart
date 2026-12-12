@@ -7,6 +7,28 @@ abstract class AppRepository {
   Stream<AppUser?> watchCurrentUser();
   AppUser? get currentUser;
   Future<AppUser?> signInWithGoogle({bool asAlumni = false});
+  Future<AppUser?> registerWithEmailPassword({
+    required String name,
+    required String email,
+    required String password,
+    required UserType type,
+  });
+  Future<AppUser?> signInWithEmailPassword({
+    required String email,
+    required String password,
+  });
+  Future<void> sendEmailVerification();
+  Future<bool> reloadAndCheckEmailVerified();
+  Future<void> sendPasswordResetEmail(String email);
+  Future<void> confirmPasswordReset({
+    required String code,
+    required String newPassword,
+  });
+  Future<void> changePassword({
+    required String currentPassword,
+    required String newPassword,
+  });
+  Future<void> refreshSession();
   Future<void> signOut();
   Future<void> completeOnboarding(AppUser updatedUser);
   Future<void> updateMyProfile(AppUser updatedUser);
