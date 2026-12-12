@@ -7,45 +7,26 @@ import 'package:sust_swe_society/core/models/models.dart';
 import 'package:sust_swe_society/core/providers/app_providers.dart';
 
 void main() {
-  setUpAll(() {
-    GoogleFonts.config.allowRuntimeFetching = false;
-  });
+  setUpAll(() => GoogleFonts.config.allowRuntimeFetching = false);
 
-  testWidgets('Welcome screen renders and signs into 5-tab app shell', (tester) async {
+  testWidgets('Welcome signs into 5-tab shell and renders pinned feed', (tester) async {
     final repo = DemoRepository(startSignedIn: false);
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [repositoryProvider.overrideWithValue(repo)],
-        child: const SustSweSocietyApp(),
-      ),
-    );
+    await tester.pumpWidget(ProviderScope(overrides: [repositoryProvider.overrideWithValue(repo)], child: const SustSweSocietyApp()));
     await tester.pumpAndSettle();
 
     expect(find.text('Your department, in one place'), findsOneWidget);
-    expect(find.text('Continue with SUST email'), findsOneWidget);
-
     await tester.tap(find.text('Continue with SUST email'));
     await tester.pumpAndSettle();
 
-    // 5-tab bottom navigation bar
-    expect(find.text('Feed'), findsOneWidget);
-    expect(find.text('People'), findsOneWidget);
-    expect(find.text('Events'), findsOneWidget);
-    expect(find.text('Wall'), findsOneWidget);
-    expect(find.text('Profile'), findsOneWidget);
-
-    // Pinned society post is visible
+    for (final tab in ['Feed', 'People', 'Events', 'Wall', 'Profile']) {
+      expect(find.text(tab), findsOneWidget);
+    }
     expect(find.text('Pinned'), findsOneWidget);
   });
 
-  testWidgets('Navigate across tabs: People, Events, Wall, Profile', (tester) async {
+  testWidgets('Navigate across People, Events, Wall, Profile, and Member ID', (tester) async {
     final repo = DemoRepository(startSignedIn: true);
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [repositoryProvider.overrideWithValue(repo)],
-        child: const SustSweSocietyApp(),
-      ),
-    );
+    await tester.pumpWidget(ProviderScope(overrides: [repositoryProvider.overrideWithValue(repo)], child: const SustSweSocietyApp()));
     await tester.pumpAndSettle();
 
     await tester.tap(find.text('People'));
@@ -70,7 +51,7 @@ void main() {
     expect(find.text('Admin console'), findsOneWidget);
   });
 
-  test('Anonymous complaint stores no identity and respects route visibility', () async {
+  test('Anonymous complaint stores no identity and isolates advisor-only route', () async {
     final repo = DemoRepository(startSignedIn: true);
     final code = await repo.submitAnonymousComplaint(
       route: ComplaintRoute.advisor,
@@ -78,38 +59,40 @@ void main() {
       text: 'Confidential advisor-only report',
     );
     expect(code.startsWith('SWE-'), isTrue);
+    expect((await repo.trackComplaint(code))?.route, ComplaintRoute.advisor);
 
-    final tracked = await repo.trackComplaint(code);
-    expect(tracked, isNotNull);
-    expect(tracked!.route, ComplaintRoute.advisor);
-
-    // GS must NOT see advisor-only complaints
-    final gsUser = repo.currentUser!.copyWith(role: UserRole.gs);
-    final gsInbox = await repo.watchComplaintsForHandler(gsUser).first;
+    final gsInbox = await repo.watchComplaintsForHandler(repo.currentUser!.copyWith(role: UserRole.gs)).first;
     expect(gsInbox.any((c) => c.trackingCode == code), isFalse);
 
-    // Advisor MUST see advisor-only complaints
-    final advisorUser = repo.currentUser!.copyWith(role: UserRole.advisor);
-    final advisorInbox = await repo.watchComplaintsForHandler(advisorUser).first;
-    expect(advisorInbox.any((c) => c.trackingCode == code), isTrue);
+    final advInbox = await repo.watchComplaintsForHandler(repo.currentUser!.copyWith(role: UserRole.advisor)).first;
+    expect(advInbox.any((c) => c.trackingCode == code), isTrue);
   });
 
-  test('Member post starts pending; moderator approval makes it live', () async {
+  test('Post moderation & bKash membership payment verification', () async {
     final repo = DemoRepository(startSignedIn: true);
     final member = repo.currentUser!.copyWith(role: UserRole.user, isMember: true);
-
-    await repo.createPost(
-      author: member,
-      text: 'Test study group announcement',
-      asSociety: false,
-    );
+    await repo.createPost(author: member, text: 'Moderation test post', asSociety: false);
 
     final pending = await repo.watchPendingPosts().first;
-    final created = pending.firstWhere((p) => p.text == 'Test study group announcement');
-    expect(created.status, PostStatus.pending);
+    final p = pending.firstWhere((e) => e.text == 'Moderation test post');
+    expect(p.status, PostStatus.pending);
 
-    await repo.updatePostStatus(created.id, PostStatus.live);
-    final live = await repo.watchLivePosts().first;
-    expect(live.any((p) => p.id == created.id), isTrue);
+    await repo.updatePostStatus(p.id, PostStatus.live);
+    expect((await repo.watchLivePosts().first).any((e) => e.id == p.id), isTrue);
+
+    final pay = MembershipPayment(
+      trxId: 'TRX999888',
+      uid: 'user_unpaid',
+      userName: 'Rafiul Karim',
+      regNo: '2023831055',
+      method: 'bKash',
+      senderNumber: '01700000001',
+      createdAt: DateTime.now(),
+    );
+    await repo.submitMembershipPayment(pay);
+    await repo.verifyMembershipPayment(pay, true);
+    final updated = (await repo.watchAllUsers().first).firstWhere((u) => u.uid == 'user_unpaid');
+    expect(updated.isMember, isTrue);
+    expect(updated.memberId, isNotNull);
   });
 }

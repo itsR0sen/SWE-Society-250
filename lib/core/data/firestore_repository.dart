@@ -3,17 +3,16 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import '../models/models.dart';
-import '../utils/formatters.dart';
+import '../utils/app_utils.dart';
 import 'app_repository.dart';
 import 'seed_data.dart';
 
 /// Live Firebase Auth + Cloud Firestore implementation (Spark free plan).
-/// Offline persistence enabled, no Cloud Functions, no Firebase Storage.
 class FirestoreRepository implements AppRepository {
   final FirebaseAuth _auth;
   final FirebaseFirestore _db;
-  bool _googleInitialized = false;
-  AppUser? _cachedUser;
+  bool _googleInit = false;
+  AppUser? _cached;
 
   FirestoreRepository({FirebaseAuth? auth, FirebaseFirestore? db})
       : _auth = auth ?? FirebaseAuth.instance,
@@ -23,76 +22,66 @@ class FirestoreRepository implements AppRepository {
 
   @override
   bool get isDemoMode => false;
-
   @override
-  AppUser? get currentUser => _cachedUser;
+  AppUser? get currentUser => _cached;
 
-  @override
-  Stream<AppUser?> watchCurrentUser() {
-    return _auth.authStateChanges().asyncExpand((fbUser) {
-      if (fbUser == null) {
-        _cachedUser = null;
-        return Stream.value(null);
-      }
-      return _db.collection('users').doc(fbUser.uid).snapshots().map((doc) {
-        if (!doc.exists || doc.data() == null) {
-          final email = fbUser.email ?? '';
-          final isSust = email.toLowerCase().endsWith('@student.sust.edu');
-          final skeleton = AppUser(
-            uid: fbUser.uid,
-            name: fbUser.displayName ?? '',
-            email: email,
-            photoUrl: fbUser.photoURL ?? '',
-            type: isSust ? UserType.student : UserType.alumni,
-            approved: isSust,
-            onboardingComplete: false,
-          );
-          _cachedUser = skeleton;
-          return skeleton;
-        }
-        final user = AppUser.fromMap(doc.data()!);
-        _cachedUser = user;
-        return user;
+  Stream<List<T>> _list<T>(Query<Map<String, dynamic>> q, T Function(String, Map<String, dynamic>) parse) =>
+      q.snapshots().map((s) => s.docs.map((d) => parse(d.id, d.data())).toList());
+
+  Future<void> _notify(String uid, String text) => _db.collection('notifications').add({
+        'uid': uid,
+        'text': text,
+        'read': false,
+        'createdAt': Timestamp.now(),
       });
-    });
-  }
+
+  @override
+  Stream<AppUser?> watchCurrentUser() => _auth.authStateChanges().asyncExpand((fb) {
+        if (fb == null) {
+          _cached = null;
+          return Stream.value(null);
+        }
+        return _db.collection('users').doc(fb.uid).snapshots().map((doc) {
+          if (!doc.exists || doc.data() == null) {
+            final email = fb.email ?? '';
+            final isSust = email.toLowerCase().endsWith('@student.sust.edu');
+            return _cached = AppUser(
+              uid: fb.uid,
+              name: fb.displayName ?? '',
+              email: email,
+              photoUrl: fb.photoURL ?? '',
+              type: isSust ? UserType.student : UserType.alumni,
+              approved: isSust,
+            );
+          }
+          return _cached = AppUser.fromMap(doc.data()!);
+        });
+      });
 
   @override
   Future<AppUser?> signInWithGoogle({bool asAlumni = false}) async {
-    final google = GoogleSignIn.instance;
-    if (!_googleInitialized) {
-      await google.initialize();
-      _googleInitialized = true;
+    final g = GoogleSignIn.instance;
+    if (!_googleInit) {
+      await g.initialize();
+      _googleInit = true;
     }
-    final account = await google.authenticate();
-    final idToken = account.authentication.idToken;
-    if (idToken == null) {
-      throw Exception('Google sign-in did not return an ID token.');
-    }
-    final cred = GoogleAuthProvider.credential(idToken: idToken);
-    final result = await _auth.signInWithCredential(cred);
-    final fbUser = result.user;
-    if (fbUser == null) return null;
-
-    final doc = await _db.collection('users').doc(fbUser.uid).get();
-    if (doc.exists && doc.data() != null) {
-      _cachedUser = AppUser.fromMap(doc.data()!);
-      return _cachedUser;
-    }
-
-    final email = fbUser.email ?? '';
+    final acct = await g.authenticate();
+    final idToken = acct.authentication.idToken;
+    if (idToken == null) throw Exception('Missing Google ID token.');
+    final fb = (await _auth.signInWithCredential(GoogleAuthProvider.credential(idToken: idToken))).user;
+    if (fb == null) return null;
+    final doc = await _db.collection('users').doc(fb.uid).get();
+    if (doc.exists && doc.data() != null) return _cached = AppUser.fromMap(doc.data()!);
+    final email = fb.email ?? '';
     final isSust = email.toLowerCase().endsWith('@student.sust.edu');
-    final initial = AppUser(
-      uid: fbUser.uid,
-      name: fbUser.displayName ?? '',
+    return _cached = AppUser(
+      uid: fb.uid,
+      name: fb.displayName ?? '',
       email: email,
-      photoUrl: fbUser.photoURL ?? '',
+      photoUrl: fb.photoURL ?? '',
       type: asAlumni ? UserType.alumni : (isSust ? UserType.student : UserType.alumni),
       approved: !asAlumni && isSust,
-      onboardingComplete: false,
     );
-    _cachedUser = initial;
-    return initial;
   }
 
   @override
@@ -101,110 +90,70 @@ class FirestoreRepository implements AppRepository {
       await GoogleSignIn.instance.signOut();
     } catch (_) {}
     await _auth.signOut();
-    _cachedUser = null;
+    _cached = null;
   }
 
   @override
-  Future<void> completeOnboarding(AppUser updatedUser) async {
-    final isSust = updatedUser.email.toLowerCase().endsWith('@student.sust.edu');
-    final approved = updatedUser.type == UserType.student && isSust;
-    final saved = updatedUser.copyWith(
-      approved: approved,
-      onboardingComplete: true,
-    );
+  Future<void> completeOnboarding(AppUser user) async {
+    final isSust = user.email.toLowerCase().endsWith('@student.sust.edu');
+    final saved = user.copyWith(approved: user.type == UserType.student && isSust, onboardingComplete: true);
     await _db.collection('users').doc(saved.uid).set(saved.toMap());
-    _cachedUser = saved;
+    _cached = saved;
   }
 
   @override
-  Future<void> updateMyProfile(AppUser updatedUser) async {
-    await _db.collection('users').doc(updatedUser.uid).update({
-      'name': updatedUser.name,
-      'regNo': updatedUser.regNo,
-      'session': updatedUser.session,
-      'company': updatedUser.company,
-      'jobRole': updatedUser.jobRole,
-      'location': updatedUser.location,
-      'domain': updatedUser.domain,
-      'openToMentor': updatedUser.openToMentor,
-      'bio': updatedUser.bio,
-      'skills': updatedUser.skills.take(5).toList(),
-      'links': updatedUser.links.toMap(),
+  Future<void> updateMyProfile(AppUser u) async {
+    await _db.collection('users').doc(u.uid).update({
+      'name': u.name,
+      'regNo': u.regNo,
+      'session': u.session,
+      'company': u.company,
+      'jobRole': u.jobRole,
+      'location': u.location,
+      'domain': u.domain,
+      'openToMentor': u.openToMentor,
+      'bio': u.bio,
+      'skills': u.skills.take(5).toList(),
+      'links': u.links.toMap(),
     });
-    _cachedUser = updatedUser;
+    _cached = u;
   }
 
   @override
-  Future<void> switchDemoRole(UserRole role, {bool? isMember, UserType? type}) async {}
+  Future<void> switchDemoRole(UserRole role, {bool? isMember}) async {}
 
   @override
-  Stream<List<AppUser>> watchAllUsers() {
-    return _db.collection('users').snapshots().map(
-          (snap) => snap.docs.map((d) => AppUser.fromMap(d.data())).toList(),
-        );
-  }
+  Stream<List<AppUser>> watchAllUsers() => _list(_db.collection('users'), (_, m) => AppUser.fromMap(m));
 
   @override
-  Future<AppUser?> getUserById(String uid) async {
-    final doc = await _db.collection('users').doc(uid).get();
-    if (!doc.exists || doc.data() == null) return null;
-    return AppUser.fromMap(doc.data()!);
-  }
+  Stream<List<PostItem>> watchLivePosts({int limit = 25}) => _list(
+        _db.collection('posts').where('status', isEqualTo: 'live').orderBy('pinned', descending: true).orderBy('createdAt', descending: true).limit(limit),
+        PostItem.fromMap,
+      );
 
   @override
-  Stream<List<PostItem>> watchLivePosts({int limit = 20}) {
-    return _db
-        .collection('posts')
-        .where('status', isEqualTo: 'live')
-        .orderBy('pinned', descending: true)
-        .orderBy('createdAt', descending: true)
-        .limit(limit)
-        .snapshots()
-        .map((s) => s.docs.map((d) => PostItem.fromMap(d.id, d.data())).toList());
-  }
+  Stream<List<PostItem>> watchMyPosts(String uid) => _list(
+        _db.collection('posts').where('authorId', isEqualTo: uid).orderBy('createdAt', descending: true),
+        PostItem.fromMap,
+      );
 
   @override
-  Stream<List<PostItem>> watchMyPosts(String uid) {
-    return _db
-        .collection('posts')
-        .where('authorId', isEqualTo: uid)
-        .orderBy('createdAt', descending: true)
-        .snapshots()
-        .map((s) => s.docs.map((d) => PostItem.fromMap(d.id, d.data())).toList());
-  }
+  Stream<List<PostItem>> watchPendingPosts() => _list(
+        _db.collection('posts').where('status', isEqualTo: 'pending'),
+        PostItem.fromMap,
+      ).map((l) => l..sort((a, b) => a.createdAt.compareTo(b.createdAt)));
 
   @override
-  Stream<List<PostItem>> watchPendingPosts() {
-    return _db
-        .collection('posts')
-        .where('status', isEqualTo: 'pending')
-        .snapshots()
-        .map((s) {
-          final list = s.docs.map((d) => PostItem.fromMap(d.id, d.data())).toList();
-          list.sort((a, b) => a.createdAt.compareTo(b.createdAt));
-          return list;
-        });
-  }
+  Stream<PostItem?> watchPost(String postId) => _db
+      .collection('posts')
+      .doc(postId)
+      .snapshots()
+      .map((d) => d.exists && d.data() != null ? PostItem.fromMap(d.id, d.data()!) : null);
 
   @override
-  Stream<PostItem?> watchPost(String postId) {
-    return _db.collection('posts').doc(postId).snapshots().map((doc) {
-      if (!doc.exists || doc.data() == null) return null;
-      return PostItem.fromMap(doc.id, doc.data()!);
-    });
-  }
-
-  @override
-  Future<void> createPost({
-    required AppUser author,
-    required String text,
-    required bool asSociety,
-    String? linkUrl,
-    String? imageUrl,
-  }) async {
-    final directLive = asSociety && author.isCommitteeOrAbove;
+  Future<void> createPost({required AppUser author, required String text, required bool asSociety, String? linkUrl, String? imageUrl}) {
     final ref = _db.collection('posts').doc();
-    final post = PostItem(
+    return ref.set(PostItem(
       id: ref.id,
       authorId: author.uid,
       authorName: asSociety ? 'SUST SWE Society' : author.name,
@@ -214,114 +163,62 @@ class FirestoreRepository implements AppRepository {
       text: text.trim(),
       linkUrl: (linkUrl?.trim().isEmpty ?? true) ? null : linkUrl!.trim(),
       imageUrl: (imageUrl?.trim().isEmpty ?? true) ? null : imageUrl!.trim(),
-      status: directLive ? PostStatus.live : PostStatus.pending,
+      status: asSociety && author.isCommitteeOrAbove ? PostStatus.live : PostStatus.pending,
       createdAt: DateTime.now(),
-    );
-    await ref.set(post.toMap());
+    ).toMap());
   }
 
   @override
-  Future<void> updatePostStatus(
-    String postId,
-    PostStatus status, {
-    String? rejectReason,
-    bool? pinned,
-  }) async {
-    final statusStr = switch (status) {
-      PostStatus.live => 'live',
-      PostStatus.rejected => 'rejected',
-      PostStatus.needsEdit => 'needs_edit',
-      PostStatus.pending => 'pending',
-    };
-    final data = <String, dynamic>{
-      'status': statusStr,
-      'rejectReason': ?rejectReason,
-      'pinned': ?pinned,
-    };
-    await _db.collection('posts').doc(postId).update(data);
+  Future<void> updatePostStatus(String postId, PostStatus status, {String? rejectReason, bool? pinned}) async {
+    final ref = _db.collection('posts').doc(postId);
+    final snap = await ref.get();
+    await ref.update({'status': status.key, 'rejectReason': ?rejectReason, 'pinned': ?pinned});
+    final authorId = snap.data()?['authorId'] as String?;
+    if (authorId != null) await _notify(authorId, 'Your post status changed to ${status.label}');
   }
 
   @override
-  Future<void> deletePost(String postId) async {
-    await _db.collection('posts').doc(postId).delete();
-  }
+  Stream<ReactionType?> watchMyReaction(String postId, String uid) => _db
+      .collection('posts')
+      .doc(postId)
+      .collection('reactions')
+      .doc(uid)
+      .snapshots()
+      .map((d) => ReactionType.values.where((r) => r.name == d.data()?['type']).firstOrNull);
 
   @override
-  Stream<ReactionType?> watchMyReaction(String postId, String uid) {
-    return _db
-        .collection('posts')
-        .doc(postId)
-        .collection('reactions')
-        .doc(uid)
-        .snapshots()
-        .map((doc) {
-      final t = doc.data()?['type'] as String?;
-      return switch (t) {
-        'like' => ReactionType.like,
-        'celebrate' => ReactionType.celebrate,
-        'insightful' => ReactionType.insightful,
-        _ => null,
-      };
+  Future<void> toggleReaction(String postId, String uid, ReactionType type) {
+    final pRef = _db.collection('posts').doc(postId);
+    final rRef = pRef.collection('reactions').doc(uid);
+    return _db.runTransaction((tx) async {
+      final p = await tx.get(pRef);
+      if (!p.exists) return;
+      final prev = (await tx.get(rRef)).data()?['type'] as String?;
+      final c = Map<String, dynamic>.from((p.data()?['reactionCounts'] as Map?) ?? {'like': 0, 'celebrate': 0, 'insightful': 0});
+      if (prev == type.name) {
+        tx.delete(rRef);
+        c[type.name] = ((c[type.name] ?? 1) as int) - 1;
+      } else {
+        if (prev != null) c[prev] = ((c[prev] ?? 1) as int) - 1;
+        tx.set(rRef, {'type': type.name});
+        c[type.name] = ((c[type.name] ?? 0) as int) + 1;
+      }
+      c.updateAll((_, v) => (v as int) < 0 ? 0 : v);
+      tx.update(pRef, {'reactionCounts': c});
     });
   }
 
   @override
-  Future<void> toggleReaction(
-    String postId,
-    String uid,
-    ReactionType type,
-  ) async {
-    final postRef = _db.collection('posts').doc(postId);
-    final reactRef = postRef.collection('reactions').doc(uid);
-
-    await _db.runTransaction((tx) async {
-      final postSnap = await tx.get(postRef);
-      if (!postSnap.exists) return;
-      final reactSnap = await tx.get(reactRef);
-      final prev = reactSnap.data()?['type'] as String?;
-      final counts = Map<String, dynamic>.from(
-        (postSnap.data()?['reactionCounts'] as Map<String, dynamic>?) ??
-            {'like': 0, 'celebrate': 0, 'insightful': 0},
+  Stream<List<CommentItem>> watchComments(String postId) => _list(
+        _db.collection('posts').doc(postId).collection('comments').orderBy('createdAt'),
+        CommentItem.fromMap,
       );
 
-      if (prev == type.name) {
-        tx.delete(reactRef);
-        counts[type.name] = ((counts[type.name] ?? 1) as int) - 1;
-        if ((counts[type.name] as int) < 0) counts[type.name] = 0;
-      } else {
-        if (prev != null) {
-          counts[prev] = ((counts[prev] ?? 1) as int) - 1;
-          if ((counts[prev] as int) < 0) counts[prev] = 0;
-        }
-        tx.set(reactRef, {'type': type.name});
-        counts[type.name] = ((counts[type.name] ?? 0) as int) + 1;
-      }
-      tx.update(postRef, {'reactionCounts': counts});
-    });
-  }
-
   @override
-  Stream<List<CommentItem>> watchComments(String postId) {
-    return _db
-        .collection('posts')
-        .doc(postId)
-        .collection('comments')
-        .orderBy('createdAt', descending: false)
-        .snapshots()
-        .map((s) => s.docs.map((d) => CommentItem.fromMap(d.id, d.data())).toList());
-  }
-
-  @override
-  Future<void> addComment({
-    required String postId,
-    required AppUser author,
-    required String text,
-    String? parentId,
-  }) async {
-    final postRef = _db.collection('posts').doc(postId);
-    final commentRef = postRef.collection('comments').doc();
-    final batch = _db.batch();
-    batch.set(commentRef, {
+  Future<void> addComment({required String postId, required AppUser author, required String text, String? parentId}) {
+    final pRef = _db.collection('posts').doc(postId);
+    final b = _db.batch();
+    b.set(pRef.collection('comments').doc(), {
       'authorId': author.uid,
       'authorName': author.name,
       'authorPhoto': author.photoUrl,
@@ -329,203 +226,75 @@ class FirestoreRepository implements AppRepository {
       'parentId': parentId,
       'createdAt': Timestamp.now(),
     });
-    batch.update(postRef, {'commentCount': FieldValue.increment(1)});
-    await batch.commit();
+    b.update(pRef, {'commentCount': FieldValue.increment(1)});
+    return b.commit();
   }
 
   @override
-  Future<void> deleteComment(String postId, String commentId) async {
-    final postRef = _db.collection('posts').doc(postId);
-    final batch = _db.batch();
-    batch.delete(postRef.collection('comments').doc(commentId));
-    batch.update(postRef, {'commentCount': FieldValue.increment(-1)});
-    await batch.commit();
+  Future<void> deleteComment(String postId, String commentId) {
+    final pRef = _db.collection('posts').doc(postId);
+    final b = _db.batch();
+    b.delete(pRef.collection('comments').doc(commentId));
+    b.update(pRef, {'commentCount': FieldValue.increment(-1)});
+    return b.commit();
   }
 
   @override
   Stream<List<ConnectionRecord>> watchMyConnections(String uid) {
-    final fromStream = _db
-        .collection('connections')
-        .where('from', isEqualTo: uid)
-        .snapshots();
-    final toStream = _db
-        .collection('connections')
-        .where('to', isEqualTo: uid)
-        .snapshots();
-
-    final controller = StreamController<List<ConnectionRecord>>();
-    List<ConnectionRecord> fromList = [];
-    List<ConnectionRecord> toList = [];
-
+    final ctrl = StreamController<List<ConnectionRecord>>();
+    var a = <ConnectionRecord>[], b = <ConnectionRecord>[];
     void emit() {
-      final map = <String, ConnectionRecord>{};
-      for (final c in fromList) {
-        map[c.id] = c;
-      }
-      for (final c in toList) {
-        map[c.id] = c;
-      }
-      if (!controller.isClosed) controller.add(map.values.toList());
+      if (!ctrl.isClosed) ctrl.add({for (final c in [...a, ...b]) c.id: c}.values.toList());
     }
-
-    final s1 = fromStream.listen((snap) {
-      fromList = snap.docs
-          .map((d) => ConnectionRecord.fromMap(d.id, d.data()))
-          .toList();
-      emit();
-    });
-    final s2 = toStream.listen((snap) {
-      toList = snap.docs
-          .map((d) => ConnectionRecord.fromMap(d.id, d.data()))
-          .toList();
-      emit();
-    });
-
-    controller.onCancel = () {
-      s1.cancel();
-      s2.cancel();
-    };
-    return controller.stream;
+    final s1 = _list(_db.collection('connections').where('from', isEqualTo: uid), ConnectionRecord.fromMap).listen((v) { a = v; emit(); });
+    final s2 = _list(_db.collection('connections').where('to', isEqualTo: uid), ConnectionRecord.fromMap).listen((v) { b = v; emit(); });
+    ctrl.onCancel = () { s1.cancel(); s2.cancel(); };
+    return ctrl.stream;
   }
 
   @override
   Future<void> sendConnectionRequest(String fromUid, String toUid) async {
-    final id = ConnectionRecord.pairId(fromUid, toUid);
-    await _db.collection('connections').doc(id).set({
-      'from': fromUid,
-      'to': toUid,
-      'status': 'pending',
-    });
+    await _db.collection('connections').doc(ConnectionRecord.pairId(fromUid, toUid)).set({'from': fromUid, 'to': toUid, 'status': 'pending'});
+    await _notify(toUid, 'You received a new connection request');
   }
 
   @override
-  Future<void> acceptConnectionRequest(String pairId) async {
-    await _db.collection('connections').doc(pairId).update({'status': 'accepted'});
-  }
+  Future<void> acceptConnectionRequest(String pairId) => _db.collection('connections').doc(pairId).update({'status': 'accepted'});
+  @override
+  Future<void> removeConnection(String pairId) => _db.collection('connections').doc(pairId).delete();
 
   @override
-  Future<void> removeConnection(String pairId) async {
-    await _db.collection('connections').doc(pairId).delete();
-  }
+  Stream<List<CommitteeMember>> watchCommittee() => _list(_db.collection('committee').orderBy('order'), CommitteeMember.fromMap);
+  @override
+  Future<void> saveCommitteeMember(CommitteeMember m) => _db.collection('committee').doc(m.id).set(m.toMap());
 
   @override
-  Stream<List<CommitteeMember>> watchCommittee() {
-    return _db
-        .collection('committee')
-        .orderBy('order')
-        .snapshots()
-        .map((s) =>
-            s.docs.map((d) => CommitteeMember.fromMap(d.id, d.data())).toList());
-  }
+  Stream<List<EventItem>> watchEvents() => _list(_db.collection('events').orderBy('startAt'), EventItem.fromMap);
+  @override
+  Future<void> createEvent(EventItem e) => _db.collection('events').doc(e.id.isEmpty ? null : e.id).set(e.toMap());
 
   @override
-  Future<void> saveCommitteeMember(CommitteeMember member) async {
-    await _db.collection('committee').doc(member.id).set(member.toMap());
-  }
+  Stream<List<CalendarEntry>> watchCalendar() => _list(_db.collection('calendar').orderBy('date'), CalendarEntry.fromMap);
+  @override
+  Future<void> createCalendarEntry(CalendarEntry e) => _db.collection('calendar').doc(e.id.isEmpty ? null : e.id).set(e.toMap());
 
   @override
-  Future<void> deleteCommitteeMember(String id) async {
-    await _db.collection('committee').doc(id).delete();
-  }
+  Stream<List<AchievementItem>> watchLiveAchievements() => _list(
+        _db.collection('achievements').where('status', isEqualTo: 'live').orderBy('date', descending: true),
+        AchievementItem.fromMap,
+      );
+  @override
+  Stream<List<AchievementItem>> watchPendingAchievements() => _list(_db.collection('achievements').where('status', isEqualTo: 'pending'), AchievementItem.fromMap);
+  @override
+  Future<void> submitAchievement(AchievementItem item) => _db.collection('achievements').add(item.toMap());
+  @override
+  Future<void> updateAchievementStatus(String id, PostStatus status, {bool? featured}) =>
+      _db.collection('achievements').doc(id).update({'status': status.key, 'featured': ?featured});
 
   @override
-  Stream<List<EventItem>> watchEvents() {
-    return _db
-        .collection('events')
-        .orderBy('startAt')
-        .snapshots()
-        .map((s) => s.docs.map((d) => EventItem.fromMap(d.id, d.data())).toList());
-  }
-
-  @override
-  Future<void> createEvent(EventItem event) async {
-    final ref = event.id.isEmpty
-        ? _db.collection('events').doc()
-        : _db.collection('events').doc(event.id);
-    await ref.set(event.toMap());
-  }
-
-  @override
-  Future<void> deleteEvent(String id) async {
-    await _db.collection('events').doc(id).delete();
-  }
-
-  @override
-  Stream<List<CalendarEntry>> watchCalendar() {
-    return _db
-        .collection('calendar')
-        .orderBy('date')
-        .snapshots()
-        .map((s) =>
-            s.docs.map((d) => CalendarEntry.fromMap(d.id, d.data())).toList());
-  }
-
-  @override
-  Future<void> createCalendarEntry(CalendarEntry entry) async {
-    final ref = entry.id.isEmpty
-        ? _db.collection('calendar').doc()
-        : _db.collection('calendar').doc(entry.id);
-    await ref.set(entry.toMap());
-  }
-
-  @override
-  Future<void> deleteCalendarEntry(String id) async {
-    await _db.collection('calendar').doc(id).delete();
-  }
-
-  @override
-  Stream<List<AchievementItem>> watchLiveAchievements() {
-    return _db
-        .collection('achievements')
-        .where('status', isEqualTo: 'live')
-        .orderBy('date', descending: true)
-        .snapshots()
-        .map((s) =>
-            s.docs.map((d) => AchievementItem.fromMap(d.id, d.data())).toList());
-  }
-
-  @override
-  Stream<List<AchievementItem>> watchPendingAchievements() {
-    return _db
-        .collection('achievements')
-        .where('status', isEqualTo: 'pending')
-        .snapshots()
-        .map((s) =>
-            s.docs.map((d) => AchievementItem.fromMap(d.id, d.data())).toList());
-  }
-
-  @override
-  Future<void> submitAchievement(AchievementItem item) async {
-    await _db.collection('achievements').add(item.toMap());
-  }
-
-  @override
-  Future<void> updateAchievementStatus(
-    String id,
-    PostStatus status, {
-    bool? featured,
-  }) async {
-    final statusStr = switch (status) {
-      PostStatus.live => 'live',
-      PostStatus.rejected => 'rejected',
-      PostStatus.needsEdit => 'needs_edit',
-      PostStatus.pending => 'pending',
-    };
-    await _db.collection('achievements').doc(id).update({
-      'status': statusStr,
-      'featured': ?featured,
-    });
-  }
-
-  @override
-  Future<String> submitAnonymousComplaint({
-    required ComplaintRoute route,
-    required String category,
-    required String text,
-  }) async {
-    final code = AppFormatters.generateTrackingCode();
+  Future<String> submitAnonymousComplaint({required ComplaintRoute route, required String category, required String text}) async {
+    final code = AppUtils.generateTrackingCode();
     final now = Timestamp.now();
-    // Strictly NO uid, email, or name stored anywhere in this document.
     await _db.collection('complaints').doc(code).set({
       'route': route.name,
       'category': category,
@@ -539,120 +308,103 @@ class FirestoreRepository implements AppRepository {
   }
 
   @override
-  Future<ComplaintItem?> trackComplaint(String trackingCode) async {
-    final normalized = trackingCode.trim().toUpperCase();
-    if (normalized.isEmpty) return null;
-    final doc = await _db.collection('complaints').doc(normalized).get();
-    if (!doc.exists || doc.data() == null) return null;
-    return ComplaintItem.fromMap(doc.id, doc.data()!);
+  Future<ComplaintItem?> trackComplaint(String code) async {
+    final norm = code.trim().toUpperCase();
+    if (norm.isEmpty) return null;
+    final d = await _db.collection('complaints').doc(norm).get();
+    return d.exists && d.data() != null ? ComplaintItem.fromMap(d.id, d.data()!) : null;
   }
 
   @override
   Stream<List<ComplaintItem>> watchComplaintsForHandler(AppUser handler) {
-    Query<Map<String, dynamic>> query = _db.collection('complaints');
-    if (handler.isGs && !handler.isAdvisor) {
-      query = query.where('route', isEqualTo: 'society');
-    }
-    return query.orderBy('createdAt', descending: true).snapshots().map((s) {
-      final list = s.docs.map((d) => ComplaintItem.fromMap(d.id, d.data())).toList();
-      list.sort((a, b) {
-        if (a.isOverdue != b.isOverdue) return a.isOverdue ? -1 : 1;
-        return b.createdAt.compareTo(a.createdAt);
+    Query<Map<String, dynamic>> q = _db.collection('complaints');
+    if (handler.isGs && !handler.isAdvisor) q = q.where('route', isEqualTo: 'society');
+    return _list(q.orderBy('createdAt', descending: true), ComplaintItem.fromMap).map(
+      (l) => l..sort((a, b) => a.isOverdue != b.isOverdue ? (a.isOverdue ? -1 : 1) : b.createdAt.compareTo(a.createdAt)),
+    );
+  }
+
+  @override
+  Future<void> updateComplaint({required String trackingCode, required ComplaintStatus status, required String response}) =>
+      _db.collection('complaints').doc(trackingCode).update({
+        'status': status.key,
+        'response': response.trim(),
+        'updatedAt': Timestamp.now(),
       });
-      return list;
-    });
+
+  @override
+  Stream<List<ReportItem>> watchReports() => _list(_db.collection('reports').orderBy('createdAt', descending: true), ReportItem.fromMap);
+  @override
+  Future<void> submitReport({required String targetPath, required String targetPreview, required String reason}) =>
+      _db.collection('reports').add({'targetPath': targetPath, 'targetPreview': targetPreview, 'reason': reason, 'createdAt': Timestamp.now()});
+  @override
+  Future<void> dismissReport(String reportId) => _db.collection('reports').doc(reportId).delete();
+
+  @override
+  Stream<List<MembershipPayment>> watchPendingPayments() =>
+      _list(_db.collection('memberships').where('status', isEqualTo: 'pending'), MembershipPayment.fromMap);
+
+  @override
+  Future<void> submitMembershipPayment(MembershipPayment p) => _db.collection('memberships').doc(p.trxId).set(p.toMap());
+
+  @override
+  Future<void> verifyMembershipPayment(MembershipPayment p, bool approve) async {
+    await _db.collection('memberships').doc(p.trxId).update({'status': approve ? 'verified' : 'rejected'});
+    if (approve) {
+      await toggleMembership(p.uid, true);
+      await _notify(p.uid, 'Your membership payment (${p.trxId}) is verified');
+    } else {
+      await _notify(p.uid, 'Membership payment ${p.trxId} was rejected');
+    }
   }
 
   @override
-  Future<void> updateComplaint({
-    required String trackingCode,
-    required ComplaintStatus status,
-    ComplaintRoute? route,
-    required String response,
-  }) async {
-    final statusStr = switch (status) {
-      ComplaintStatus.submitted => 'submitted',
-      ComplaintStatus.underReview => 'under_review',
-      ComplaintStatus.escalated => 'escalated',
-      ComplaintStatus.resolved => 'resolved',
-      ComplaintStatus.dismissed => 'dismissed',
-      ComplaintStatus.forwarded => 'forwarded',
-    };
-    await _db.collection('complaints').doc(trackingCode).update({
-      'status': statusStr,
-      if (route != null) 'route': route.name,
-      'response': response.trim(),
-      'updatedAt': Timestamp.now(),
-    });
+  Stream<List<NotificationItem>> watchNotifications(String uid) => _list(
+        _db.collection('notifications').where('uid', isEqualTo: uid),
+        NotificationItem.fromMap,
+      ).map((l) => l..sort((a, b) => b.createdAt.compareTo(a.createdAt)));
+
+  @override
+  Future<void> markAllNotificationsRead(String uid) async {
+    final snap = await _db.collection('notifications').where('uid', isEqualTo: uid).where('read', isEqualTo: false).get();
+    final b = _db.batch();
+    for (final d in snap.docs) {
+      b.update(d.reference, {'read': true});
+    }
+    await b.commit();
   }
 
   @override
-  Stream<List<ReportItem>> watchReports() {
-    return _db
-        .collection('reports')
-        .orderBy('createdAt', descending: true)
-        .snapshots()
-        .map((s) => s.docs.map((d) => ReportItem.fromMap(d.id, d.data())).toList());
-  }
-
-  @override
-  Future<void> submitReport({
-    required String targetPath,
-    required String targetPreview,
-    required String reason,
-  }) async {
-    await _db.collection('reports').add({
-      'targetPath': targetPath,
-      'targetPreview': targetPreview,
-      'reason': reason,
-      'createdAt': Timestamp.now(),
-    });
-  }
-
-  @override
-  Future<void> dismissReport(String reportId) async {
-    await _db.collection('reports').doc(reportId).delete();
-  }
-
-  @override
-  Future<void> approveAlumni(String uid, bool approved) async {
-    await _db.collection('users').doc(uid).update({'approved': approved});
-  }
+  Future<void> approveAlumni(String uid, bool approved) => _db.collection('users').doc(uid).update({'approved': approved});
 
   @override
   Future<void> toggleMembership(String uid, bool isMember) async {
     final doc = await _db.collection('users').doc(uid).get();
-    String? existingId = doc.data()?['memberId'] as String?;
-    if (isMember && (existingId == null || existingId.isEmpty)) {
-      final seq = DateTime.now().millisecondsSinceEpoch % 9000 + 1000;
-      existingId = AppFormatters.generateMemberId(seq);
+    var id = doc.data()?['memberId'] as String?;
+    if (isMember && (id == null || id.isEmpty)) {
+      id = AppUtils.generateMemberId(DateTime.now().millisecondsSinceEpoch % 9000 + 1000);
     }
-    await _db.collection('users').doc(uid).update({
-      'isMember': isMember,
-      'memberId': ?existingId,
-    });
+    await _db.collection('users').doc(uid).update({'isMember': isMember, 'memberId': ?id});
   }
 
   @override
-  Future<void> updateUserRole(String uid, UserRole role) async {
-    await _db.collection('users').doc(uid).update({'role': role.name});
-  }
+  Future<void> updateUserRole(String uid, UserRole role) => _db.collection('users').doc(uid).update({'role': role.name});
 
   @override
-  Future<void> seedInitialData() async {
-    final batch = _db.batch();
+  Future<void> seedInitialData() {
+    final b = _db.batch();
     for (final c in SeedData.committee()) {
-      batch.set(_db.collection('committee').doc(c.id), c.toMap());
+      b.set(_db.collection('committee').doc(c.id), c.toMap());
     }
     for (final e in SeedData.events()) {
-      batch.set(_db.collection('events').doc(e.id), e.toMap());
+      b.set(_db.collection('events').doc(e.id), e.toMap());
     }
-    for (final cal in SeedData.calendar()) {
-      batch.set(_db.collection('calendar').doc(cal.id), cal.toMap());
+    for (final c in SeedData.calendar()) {
+      b.set(_db.collection('calendar').doc(c.id), c.toMap());
     }
     for (final a in SeedData.achievements()) {
-      batch.set(_db.collection('achievements').doc(a.id), a.toMap());
+      b.set(_db.collection('achievements').doc(a.id), a.toMap());
     }
-    await batch.commit();
+    return b.commit();
   }
 }

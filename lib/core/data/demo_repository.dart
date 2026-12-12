@@ -1,292 +1,194 @@
 import 'dart:async';
 import '../models/models.dart';
-import '../utils/formatters.dart';
+import '../utils/app_utils.dart';
 import 'app_repository.dart';
 import 'seed_data.dart';
 
-/// Full in-memory reactive repository used when Firebase is not yet configured
-/// (or in widget tests). Every mutation immediately updates all active streams.
 class DemoRepository implements AppRepository {
   @override
   bool get isDemoMode => true;
 
-  AppUser? _currentUser;
-  final List<AppUser> _users = [];
-  final List<PostItem> _posts = [];
-  final Map<String, Map<String, ReactionType>> _reactions = {}; // postId -> {uid: type}
-  final Map<String, List<CommentItem>> _comments = {};
-  final List<ConnectionRecord> _connections = [];
-  final List<CommitteeMember> _committee = [];
-  final List<EventItem> _events = [];
-  final List<CalendarEntry> _calendar = [];
-  final List<AchievementItem> _achievements = [];
-  final List<ComplaintItem> _complaints = [];
-  final List<ReportItem> _reports = [];
+  AppUser? _me;
+  final _users = SeedData.users().toList();
+  final _posts = SeedData.posts().toList();
+  final _reactions = <String, Map<String, ReactionType>>{};
+  final _comments = SeedData.comments();
+  final _connections = <ConnectionRecord>[
+    ConnectionRecord(id: ConnectionRecord.pairId('demo_me', 'alumni_1'), from: 'demo_me', to: 'alumni_1', status: 'accepted'),
+    ConnectionRecord(id: ConnectionRecord.pairId('demo_me', 'user_student_22'), from: 'user_student_22', to: 'demo_me', status: 'pending'),
+  ];
+  final _committee = SeedData.committee().toList();
+  final _events = SeedData.events().toList();
+  final _calendar = SeedData.calendar().toList();
+  final _achievements = SeedData.achievements().toList();
+  final _complaints = SeedData.complaints().toList();
+  final _reports = <ReportItem>[];
+  final _payments = SeedData.payments().toList();
+  final _notifications = SeedData.notifications().toList();
   int _memberSeq = 100;
 
   final _tick = StreamController<int>.broadcast();
-  int _version = 0;
+  int _v = 0;
 
   DemoRepository({bool startSignedIn = false}) {
-    _users.addAll(SeedData.sampleUsers());
-    _posts.addAll(SeedData.posts());
-    _comments.addAll(SeedData.comments());
-    _committee.addAll(SeedData.committee());
-    _events.addAll(SeedData.events());
-    _calendar.addAll(SeedData.calendar());
-    _achievements.addAll(SeedData.achievements());
-    _complaints.addAll(SeedData.complaints());
-    _connections.addAll([
-      ConnectionRecord(
-        id: ConnectionRecord.pairId('demo_me', 'alumni_1'),
-        from: 'demo_me',
-        to: 'alumni_1',
-        status: 'accepted',
-      ),
-      ConnectionRecord(
-        id: ConnectionRecord.pairId('demo_me', 'user_student_22'),
-        from: 'user_student_22',
-        to: 'demo_me',
-        status: 'pending',
-      ),
-    ]);
-    if (startSignedIn) {
-      _currentUser = _users.first;
-    }
+    if (startSignedIn) _me = _users.first;
   }
 
-  void _notify() {
-    _version++;
-    if (!_tick.isClosed) _tick.add(_version);
+  void _emit() {
+    if (!_tick.isClosed) _tick.add(++_v);
   }
 
-  Stream<T> _reactive<T>(T Function() compute) async* {
-    yield compute();
+  Stream<T> _watch<T>(T Function() fn) async* {
+    yield fn();
     await for (final _ in _tick.stream) {
-      yield compute();
+      yield fn();
     }
   }
 
-  @override
-  AppUser? get currentUser => _currentUser;
+  void _pushNotif(String uid, String text) {
+    _notifications.insert(
+      0,
+      NotificationItem(id: 'n_${DateTime.now().microsecondsSinceEpoch}', uid: uid, text: text, createdAt: DateTime.now()),
+    );
+  }
 
   @override
-  Stream<AppUser?> watchCurrentUser() => _reactive(() => _currentUser);
+  AppUser? get currentUser => _me;
+  @override
+  Stream<AppUser?> watchCurrentUser() => _watch(() => _me);
 
   @override
   Future<AppUser?> signInWithGoogle({bool asAlumni = false}) async {
-    if (asAlumni) {
-      _currentUser = _users.firstWhere((u) => u.uid == 'alumni_1');
-    } else {
-      _currentUser = _users.firstWhere((u) => u.uid == 'demo_me');
-    }
-    _notify();
-    return _currentUser;
+    _me = _users.firstWhere((u) => u.uid == (asAlumni ? 'alumni_1' : 'demo_me'));
+    _emit();
+    return _me;
   }
 
   @override
   Future<void> signOut() async {
-    _currentUser = null;
-    _notify();
+    _me = null;
+    _emit();
   }
 
   @override
-  Future<void> completeOnboarding(AppUser updatedUser) async {
-    final idx = _users.indexWhere((u) => u.uid == updatedUser.uid);
-    final saved = updatedUser.copyWith(onboardingComplete: true);
-    if (idx >= 0) {
-      _users[idx] = saved;
-    } else {
-      _users.add(saved);
-    }
-    _currentUser = saved;
-    _notify();
+  Future<void> completeOnboarding(AppUser user) async {
+    final saved = user.copyWith(onboardingComplete: true);
+    final i = _users.indexWhere((u) => u.uid == saved.uid);
+    i >= 0 ? _users[i] = saved : _users.add(saved);
+    _me = saved;
+    _emit();
   }
 
   @override
-  Future<void> updateMyProfile(AppUser updatedUser) async {
-    final idx = _users.indexWhere((u) => u.uid == updatedUser.uid);
-    if (idx >= 0) _users[idx] = updatedUser;
-    if (_currentUser?.uid == updatedUser.uid) _currentUser = updatedUser;
-    _notify();
+  Future<void> updateMyProfile(AppUser user) async {
+    final i = _users.indexWhere((u) => u.uid == user.uid);
+    if (i >= 0) _users[i] = user;
+    if (_me?.uid == user.uid) _me = user;
+    _emit();
   }
 
   @override
-  Future<void> switchDemoRole(
-    UserRole role, {
-    bool? isMember,
-    UserType? type,
-  }) async {
-    final cur = _currentUser;
-    if (cur == null) return;
-    final updated = cur.copyWith(
-      role: role,
-      isMember: isMember ?? cur.isMember,
-      type: type ?? cur.type,
-    );
-    await updateMyProfile(updated);
+  Future<void> switchDemoRole(UserRole role, {bool? isMember}) async {
+    if (_me == null) return;
+    await updateMyProfile(_me!.copyWith(role: role, isMember: isMember ?? _me!.isMember));
   }
 
   @override
-  Stream<List<AppUser>> watchAllUsers() =>
-      _reactive(() => List<AppUser>.unmodifiable(_users));
+  Stream<List<AppUser>> watchAllUsers() => _watch(() => List.unmodifiable(_users));
 
   @override
-  Future<AppUser?> getUserById(String uid) async {
-    try {
-      return _users.firstWhere((u) => u.uid == uid);
-    } catch (_) {
-      return null;
-    }
-  }
-
-  @override
-  Stream<List<PostItem>> watchLivePosts({int limit = 20}) => _reactive(() {
+  Stream<List<PostItem>> watchLivePosts({int limit = 25}) => _watch(() {
         final list = _posts.where((p) => p.status == PostStatus.live).toList()
-          ..sort((a, b) {
-            if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
-            return b.createdAt.compareTo(a.createdAt);
-          });
+          ..sort((a, b) => a.pinned != b.pinned ? (a.pinned ? -1 : 1) : b.createdAt.compareTo(a.createdAt));
         return list.take(limit).toList();
       });
 
   @override
-  Stream<List<PostItem>> watchMyPosts(String uid) => _reactive(() {
-        final list = _posts.where((p) => p.authorId == uid).toList()
-          ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
-        return list;
-      });
+  Stream<List<PostItem>> watchMyPosts(String uid) => _watch(
+        () => (_posts.where((p) => p.authorId == uid).toList()..sort((a, b) => b.createdAt.compareTo(a.createdAt))),
+      );
 
   @override
-  Stream<List<PostItem>> watchPendingPosts() => _reactive(() {
-        final list = _posts.where((p) => p.status == PostStatus.pending).toList()
-          ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
-        return list;
-      });
+  Stream<List<PostItem>> watchPendingPosts() => _watch(
+        () => (_posts.where((p) => p.status == PostStatus.pending).toList()..sort((a, b) => a.createdAt.compareTo(b.createdAt))),
+      );
 
   @override
-  Stream<PostItem?> watchPost(String postId) => _reactive(() {
-        try {
-          return _posts.firstWhere((p) => p.id == postId);
-        } catch (_) {
-          return null;
-        }
-      });
+  Stream<PostItem?> watchPost(String postId) => _watch(() => _posts.where((p) => p.id == postId).firstOrNull);
 
   @override
-  Future<void> createPost({
-    required AppUser author,
-    required String text,
-    required bool asSociety,
-    String? linkUrl,
-    String? imageUrl,
-  }) async {
-    final directLive = asSociety && author.isCommitteeOrAbove;
-    final post = PostItem(
-      id: 'post_${DateTime.now().microsecondsSinceEpoch}',
-      authorId: author.uid,
-      authorName: asSociety ? 'SUST SWE Society' : author.name,
-      authorPhoto: asSociety ? '' : author.photoUrl,
-      authorSession: asSociety ? 'Official' : author.session,
-      asSociety: asSociety,
-      text: text.trim(),
-      linkUrl: (linkUrl?.trim().isEmpty ?? true) ? null : linkUrl!.trim(),
-      imageUrl: (imageUrl?.trim().isEmpty ?? true) ? null : imageUrl!.trim(),
-      status: directLive ? PostStatus.live : PostStatus.pending,
-      createdAt: DateTime.now(),
+  Future<void> createPost({required AppUser author, required String text, required bool asSociety, String? linkUrl, String? imageUrl}) async {
+    final live = asSociety && author.isCommitteeOrAbove;
+    _posts.insert(
+      0,
+      PostItem(
+        id: 'post_${DateTime.now().microsecondsSinceEpoch}',
+        authorId: author.uid,
+        authorName: asSociety ? 'SUST SWE Society' : author.name,
+        authorPhoto: asSociety ? '' : author.photoUrl,
+        authorSession: asSociety ? 'Official' : author.session,
+        asSociety: asSociety,
+        text: text.trim(),
+        linkUrl: (linkUrl?.trim().isEmpty ?? true) ? null : linkUrl!.trim(),
+        imageUrl: (imageUrl?.trim().isEmpty ?? true) ? null : imageUrl!.trim(),
+        status: live ? PostStatus.live : PostStatus.pending,
+        createdAt: DateTime.now(),
+      ),
     );
-    _posts.insert(0, post);
-    _notify();
+    _emit();
   }
 
   @override
-  Future<void> updatePostStatus(
-    String postId,
-    PostStatus status, {
-    String? rejectReason,
-    bool? pinned,
-  }) async {
-    final idx = _posts.indexWhere((p) => p.id == postId);
-    if (idx < 0) return;
-    _posts[idx] = _posts[idx].copyWith(
-      status: status,
-      rejectReason: rejectReason,
-      pinned: pinned,
-    );
-    _notify();
+  Future<void> updatePostStatus(String postId, PostStatus status, {String? rejectReason, bool? pinned}) async {
+    final i = _posts.indexWhere((p) => p.id == postId);
+    if (i < 0) return;
+    _posts[i] = _posts[i].copyWith(status: status, rejectReason: rejectReason, pinned: pinned);
+    _pushNotif(_posts[i].authorId, 'Your post status changed to ${status.label}');
+    _emit();
   }
 
   @override
-  Future<void> deletePost(String postId) async {
-    _posts.removeWhere((p) => p.id == postId);
-    _comments.remove(postId);
-    _reactions.remove(postId);
-    _notify();
-  }
+  Stream<ReactionType?> watchMyReaction(String postId, String uid) => _watch(() => _reactions[postId]?[uid]);
 
   @override
-  Stream<ReactionType?> watchMyReaction(String postId, String uid) =>
-      _reactive(() => _reactions[postId]?[uid]);
-
-  @override
-  Future<void> toggleReaction(
-    String postId,
-    String uid,
-    ReactionType type,
-  ) async {
-    final idx = _posts.indexWhere((p) => p.id == postId);
-    if (idx < 0) return;
-    final post = _posts[idx];
+  Future<void> toggleReaction(String postId, String uid, ReactionType type) async {
+    final i = _posts.indexWhere((p) => p.id == postId);
+    if (i < 0) return;
     final map = _reactions.putIfAbsent(postId, () => {});
     final prev = map[uid];
-    final counts = Map<ReactionType, int>.from(post.reactionCounts);
-
+    final counts = Map<ReactionType, int>.from(_posts[i].reactionCounts);
     if (prev == type) {
       map.remove(uid);
       counts[type] = ((counts[type] ?? 1) - 1).clamp(0, 999999);
     } else {
-      if (prev != null) {
-        counts[prev] = ((counts[prev] ?? 1) - 1).clamp(0, 999999);
-      }
+      if (prev != null) counts[prev] = ((counts[prev] ?? 1) - 1).clamp(0, 999999);
       map[uid] = type;
       counts[type] = (counts[type] ?? 0) + 1;
     }
-
-    _posts[idx] = post.copyWith(reactionCounts: counts);
-    _notify();
+    _posts[i] = _posts[i].copyWith(reactionCounts: counts);
+    _emit();
   }
 
   @override
-  Stream<List<CommentItem>> watchComments(String postId) => _reactive(() {
-        final list = List<CommentItem>.from(_comments[postId] ?? const []);
-        list.sort((a, b) => a.createdAt.compareTo(b.createdAt));
-        return list;
-      });
+  Stream<List<CommentItem>> watchComments(String postId) => _watch(
+        () => List<CommentItem>.from(_comments[postId] ?? const [])..sort((a, b) => a.createdAt.compareTo(b.createdAt)),
+      );
 
   @override
-  Future<void> addComment({
-    required String postId,
-    required AppUser author,
-    required String text,
-    String? parentId,
-  }) async {
+  Future<void> addComment({required String postId, required AppUser author, required String text, String? parentId}) async {
     final list = _comments.putIfAbsent(postId, () => []);
-    list.add(
-      CommentItem(
-        id: 'c_${DateTime.now().microsecondsSinceEpoch}',
-        authorId: author.uid,
-        authorName: author.name,
-        authorPhoto: author.photoUrl,
-        text: text.trim(),
-        parentId: parentId,
-        createdAt: DateTime.now(),
-      ),
-    );
-    final idx = _posts.indexWhere((p) => p.id == postId);
-    if (idx >= 0) {
-      _posts[idx] = _posts[idx].copyWith(commentCount: list.length);
-    }
-    _notify();
+    list.add(CommentItem(
+      id: 'c_${DateTime.now().microsecondsSinceEpoch}',
+      authorId: author.uid,
+      authorName: author.name,
+      authorPhoto: author.photoUrl,
+      text: text.trim(),
+      parentId: parentId,
+      createdAt: DateTime.now(),
+    ));
+    final i = _posts.indexWhere((p) => p.id == postId);
+    if (i >= 0) _posts[i] = _posts[i].copyWith(commentCount: list.length);
+    _emit();
   }
 
   @override
@@ -294,285 +196,214 @@ class DemoRepository implements AppRepository {
     final list = _comments[postId];
     if (list == null) return;
     list.removeWhere((c) => c.id == commentId || c.parentId == commentId);
-    final idx = _posts.indexWhere((p) => p.id == postId);
-    if (idx >= 0) {
-      _posts[idx] = _posts[idx].copyWith(commentCount: list.length);
-    }
-    _notify();
+    final i = _posts.indexWhere((p) => p.id == postId);
+    if (i >= 0) _posts[i] = _posts[i].copyWith(commentCount: list.length);
+    _emit();
   }
 
   @override
-  Stream<List<ConnectionRecord>> watchMyConnections(String uid) => _reactive(
-        () => _connections.where((c) => c.from == uid || c.to == uid).toList(),
-      );
+  Stream<List<ConnectionRecord>> watchMyConnections(String uid) =>
+      _watch(() => _connections.where((c) => c.from == uid || c.to == uid).toList());
 
   @override
   Future<void> sendConnectionRequest(String fromUid, String toUid) async {
     final id = ConnectionRecord.pairId(fromUid, toUid);
     if (_connections.any((c) => c.id == id)) return;
-    _connections.add(
-      ConnectionRecord(id: id, from: fromUid, to: toUid, status: 'pending'),
-    );
-    _notify();
+    _connections.add(ConnectionRecord(id: id, from: fromUid, to: toUid, status: 'pending'));
+    _pushNotif(toUid, 'You received a new connection request');
+    _emit();
   }
 
   @override
   Future<void> acceptConnectionRequest(String pairId) async {
-    final idx = _connections.indexWhere((c) => c.id == pairId);
-    if (idx < 0) return;
-    final old = _connections[idx];
-    _connections[idx] = ConnectionRecord(
-      id: old.id,
-      from: old.from,
-      to: old.to,
-      status: 'accepted',
-    );
-    _notify();
+    final i = _connections.indexWhere((c) => c.id == pairId);
+    if (i < 0) return;
+    final old = _connections[i];
+    _connections[i] = ConnectionRecord(id: old.id, from: old.from, to: old.to, status: 'accepted');
+    _emit();
   }
 
   @override
   Future<void> removeConnection(String pairId) async {
     _connections.removeWhere((c) => c.id == pairId);
-    _notify();
+    _emit();
   }
 
   @override
-  Stream<List<CommitteeMember>> watchCommittee() => _reactive(() {
-        final list = List<CommitteeMember>.from(_committee)
-          ..sort((a, b) => a.order.compareTo(b.order));
-        return list;
-      });
+  Stream<List<CommitteeMember>> watchCommittee() =>
+      _watch(() => List<CommitteeMember>.from(_committee)..sort((a, b) => a.order.compareTo(b.order)));
 
   @override
-  Future<void> saveCommitteeMember(CommitteeMember member) async {
-    final idx = _committee.indexWhere((m) => m.id == member.id);
-    if (idx >= 0) {
-      _committee[idx] = member;
-    } else {
-      _committee.add(member);
-    }
-    _notify();
+  Future<void> saveCommitteeMember(CommitteeMember m) async {
+    final i = _committee.indexWhere((x) => x.id == m.id);
+    i >= 0 ? _committee[i] = m : _committee.add(m);
+    _emit();
   }
 
   @override
-  Future<void> deleteCommitteeMember(String id) async {
-    _committee.removeWhere((m) => m.id == id);
-    _notify();
+  Stream<List<EventItem>> watchEvents() =>
+      _watch(() => List<EventItem>.from(_events)..sort((a, b) => a.startAt.compareTo(b.startAt)));
+
+  @override
+  Future<void> createEvent(EventItem e) async {
+    _events.add(e);
+    _emit();
   }
 
   @override
-  Stream<List<EventItem>> watchEvents() => _reactive(() {
-        final list = List<EventItem>.from(_events)
-          ..sort((a, b) => a.startAt.compareTo(b.startAt));
-        return list;
-      });
+  Stream<List<CalendarEntry>> watchCalendar() =>
+      _watch(() => List<CalendarEntry>.from(_calendar)..sort((a, b) => a.date.compareTo(b.date)));
 
   @override
-  Future<void> createEvent(EventItem event) async {
-    _events.add(event);
-    _notify();
+  Future<void> createCalendarEntry(CalendarEntry e) async {
+    _calendar.add(e);
+    _emit();
   }
 
   @override
-  Future<void> deleteEvent(String id) async {
-    _events.removeWhere((e) => e.id == id);
-    _notify();
-  }
+  Stream<List<AchievementItem>> watchLiveAchievements() => _watch(
+        () => (_achievements.where((a) => a.status == PostStatus.live).toList()..sort((a, b) => b.date.compareTo(a.date))),
+      );
 
   @override
-  Stream<List<CalendarEntry>> watchCalendar() => _reactive(() {
-        final list = List<CalendarEntry>.from(_calendar)
-          ..sort((a, b) => a.date.compareTo(b.date));
-        return list;
-      });
-
-  @override
-  Future<void> createCalendarEntry(CalendarEntry entry) async {
-    _calendar.add(entry);
-    _notify();
-  }
-
-  @override
-  Future<void> deleteCalendarEntry(String id) async {
-    _calendar.removeWhere((c) => c.id == id);
-    _notify();
-  }
-
-  @override
-  Stream<List<AchievementItem>> watchLiveAchievements() => _reactive(() {
-        final list = _achievements
-            .where((a) => a.status == PostStatus.live)
-            .toList()
-          ..sort((a, b) => b.date.compareTo(a.date));
-        return list;
-      });
-
-  @override
-  Stream<List<AchievementItem>> watchPendingAchievements() => _reactive(() {
-        return _achievements
-            .where((a) => a.status == PostStatus.pending)
-            .toList();
-      });
+  Stream<List<AchievementItem>> watchPendingAchievements() =>
+      _watch(() => _achievements.where((a) => a.status == PostStatus.pending).toList());
 
   @override
   Future<void> submitAchievement(AchievementItem item) async {
     _achievements.insert(0, item);
-    _notify();
+    _emit();
   }
 
   @override
-  Future<void> updateAchievementStatus(
-    String id,
-    PostStatus status, {
-    bool? featured,
-  }) async {
-    final idx = _achievements.indexWhere((a) => a.id == id);
-    if (idx < 0) return;
+  Future<void> updateAchievementStatus(String id, PostStatus status, {bool? featured}) async {
+    final i = _achievements.indexWhere((a) => a.id == id);
+    if (i < 0) return;
     if (featured == true) {
-      for (int i = 0; i < _achievements.length; i++) {
-        _achievements[i] = _achievements[i].copyWith(featured: false);
+      for (int k = 0; k < _achievements.length; k++) {
+        _achievements[k] = _achievements[k].copyWith(featured: false);
       }
     }
-    _achievements[idx] = _achievements[idx].copyWith(
-      status: status,
-      featured: featured,
-    );
-    _notify();
+    _achievements[i] = _achievements[i].copyWith(status: status, featured: featured);
+    _emit();
   }
 
   @override
-  Future<String> submitAnonymousComplaint({
-    required ComplaintRoute route,
-    required String category,
-    required String text,
-  }) async {
-    final code = AppFormatters.generateTrackingCode();
+  Future<String> submitAnonymousComplaint({required ComplaintRoute route, required String category, required String text}) async {
+    final code = AppUtils.generateTrackingCode();
     final now = DateTime.now();
     _complaints.insert(
       0,
-      ComplaintItem(
-        trackingCode: code,
-        route: route,
-        category: category,
-        text: text.trim(),
-        status: ComplaintStatus.submitted,
-        createdAt: now,
-        updatedAt: now,
-      ),
+      ComplaintItem(trackingCode: code, route: route, category: category, text: text.trim(), createdAt: now, updatedAt: now),
     );
-    _notify();
+    _emit();
     return code;
   }
 
   @override
   Future<ComplaintItem?> trackComplaint(String trackingCode) async {
-    final normalized = trackingCode.trim().toUpperCase();
-    try {
-      return _complaints.firstWhere((c) => c.trackingCode == normalized);
-    } catch (_) {
-      return null;
-    }
+    final norm = trackingCode.trim().toUpperCase();
+    return _complaints.where((c) => c.trackingCode == norm).firstOrNull;
   }
 
   @override
-  Stream<List<ComplaintItem>> watchComplaintsForHandler(AppUser handler) =>
-      _reactive(() {
-        final visible = _complaints.where((c) {
-          if (handler.isAdvisor) return true;
-          if (handler.isGs) return c.route == ComplaintRoute.society;
-          return false;
-        }).toList()
-          ..sort((a, b) {
-            if (a.isOverdue != b.isOverdue) return a.isOverdue ? -1 : 1;
-            return b.createdAt.compareTo(a.createdAt);
-          });
-        return visible;
-      });
-
-  @override
-  Future<void> updateComplaint({
-    required String trackingCode,
-    required ComplaintStatus status,
-    ComplaintRoute? route,
-    required String response,
-  }) async {
-    final idx = _complaints.indexWhere((c) => c.trackingCode == trackingCode);
-    if (idx < 0) return;
-    _complaints[idx] = _complaints[idx].copyWith(
-      status: status,
-      route: route,
-      response: response.trim(),
-      updatedAt: DateTime.now(),
-    );
-    _notify();
-  }
-
-  @override
-  Stream<List<ReportItem>> watchReports() => _reactive(() {
-        final list = List<ReportItem>.from(_reports)
-          ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+  Stream<List<ComplaintItem>> watchComplaintsForHandler(AppUser handler) => _watch(() {
+        final list = _complaints
+            .where((c) => handler.isAdvisor || (handler.isGs && c.route == ComplaintRoute.society))
+            .toList()
+          ..sort((a, b) => a.isOverdue != b.isOverdue ? (a.isOverdue ? -1 : 1) : b.createdAt.compareTo(a.createdAt));
         return list;
       });
 
   @override
-  Future<void> submitReport({
-    required String targetPath,
-    required String targetPreview,
-    required String reason,
-  }) async {
-    _reports.insert(
-      0,
-      ReportItem(
-        id: 'rep_${DateTime.now().microsecondsSinceEpoch}',
-        targetPath: targetPath,
-        targetPreview: targetPreview,
-        reason: reason,
-        createdAt: DateTime.now(),
-      ),
-    );
-    _notify();
+  Future<void> updateComplaint({required String trackingCode, required ComplaintStatus status, required String response}) async {
+    final i = _complaints.indexWhere((c) => c.trackingCode == trackingCode);
+    if (i < 0) return;
+    _complaints[i] = _complaints[i].copyWith(status: status, response: response.trim(), updatedAt: DateTime.now());
+    _emit();
+  }
+
+  @override
+  Stream<List<ReportItem>> watchReports() => _watch(() => List.unmodifiable(_reports));
+
+  @override
+  Future<void> submitReport({required String targetPath, required String targetPreview, required String reason}) async {
+    _reports.insert(0, ReportItem(id: 'r_${DateTime.now().microsecondsSinceEpoch}', targetPath: targetPath, targetPreview: targetPreview, reason: reason, createdAt: DateTime.now()));
+    _emit();
   }
 
   @override
   Future<void> dismissReport(String reportId) async {
     _reports.removeWhere((r) => r.id == reportId);
-    _notify();
+    _emit();
+  }
+
+  @override
+  Stream<List<MembershipPayment>> watchPendingPayments() =>
+      _watch(() => _payments.where((p) => p.status == 'pending').toList());
+
+  @override
+  Future<void> submitMembershipPayment(MembershipPayment payment) async {
+    if (_payments.any((p) => p.trxId == payment.trxId)) {
+      throw Exception('This Transaction ID was already submitted.');
+    }
+    _payments.insert(0, payment);
+    _emit();
+  }
+
+  @override
+  Future<void> verifyMembershipPayment(MembershipPayment payment, bool approve) async {
+    _payments.removeWhere((p) => p.trxId == payment.trxId);
+    if (approve) {
+      await toggleMembership(payment.uid, true);
+      _pushNotif(payment.uid, 'Your membership payment (${payment.trxId}) is verified');
+    } else {
+      _pushNotif(payment.uid, 'Membership payment ${payment.trxId} was rejected');
+    }
+    _emit();
+  }
+
+  @override
+  Stream<List<NotificationItem>> watchNotifications(String uid) =>
+      _watch(() => _notifications.where((n) => n.uid == uid).toList());
+
+  @override
+  Future<void> markAllNotificationsRead(String uid) async {
+    for (int i = 0; i < _notifications.length; i++) {
+      if (_notifications[i].uid == uid) _notifications[i] = _notifications[i].copyWith(read: true);
+    }
+    _emit();
   }
 
   @override
   Future<void> approveAlumni(String uid, bool approved) async {
-    final idx = _users.indexWhere((u) => u.uid == uid);
-    if (idx < 0) return;
-    _users[idx] = _users[idx].copyWith(approved: approved);
-    _notify();
+    final i = _users.indexWhere((u) => u.uid == uid);
+    if (i >= 0) _users[i] = _users[i].copyWith(approved: approved);
+    _emit();
   }
 
   @override
   Future<void> toggleMembership(String uid, bool isMember) async {
-    final idx = _users.indexWhere((u) => u.uid == uid);
-    if (idx < 0) return;
-    final existing = _users[idx];
-    String? memberId = existing.memberId;
-    if (isMember && (memberId == null || memberId.isEmpty)) {
-      _memberSeq++;
-      memberId = AppFormatters.generateMemberId(_memberSeq);
-    }
-    _users[idx] = existing.copyWith(isMember: isMember, memberId: memberId);
-    if (_currentUser?.uid == uid) _currentUser = _users[idx];
-    _notify();
+    final i = _users.indexWhere((u) => u.uid == uid);
+    if (i < 0) return;
+    final u = _users[i];
+    final id = (isMember && (u.memberId == null || u.memberId!.isEmpty))
+        ? AppUtils.generateMemberId(++_memberSeq)
+        : u.memberId;
+    _users[i] = u.copyWith(isMember: isMember, memberId: id);
+    if (_me?.uid == uid) _me = _users[i];
+    _emit();
   }
 
   @override
   Future<void> updateUserRole(String uid, UserRole role) async {
-    final idx = _users.indexWhere((u) => u.uid == uid);
-    if (idx < 0) return;
-    _users[idx] = _users[idx].copyWith(role: role);
-    if (_currentUser?.uid == uid) _currentUser = _users[idx];
-    _notify();
+    final i = _users.indexWhere((u) => u.uid == uid);
+    if (i < 0) return;
+    _users[i] = _users[i].copyWith(role: role);
+    if (_me?.uid == uid) _me = _users[i];
+    _emit();
   }
 
   @override
-  Future<void> seedInitialData() async {
-    // Already seeded in constructor.
-  }
+  Future<void> seedInitialData() async {}
 }
