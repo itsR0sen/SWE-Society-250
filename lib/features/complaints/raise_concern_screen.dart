@@ -3,11 +3,12 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../core/models/models.dart';
+import '../../core/network/api_client.dart';
 import '../../core/providers/app_providers.dart';
 import '../../core/theme/app_theme.dart';
 
 /// 4-step Anonymous Concern (Ovijog) flow:
-/// 0: Intro -> 1: Route (Society vs Advisor only) -> 2: Details -> 3: Confirmation (Peak-End)
+/// 0: Intro -> 1: Route (Society vs Advisor only) -> 2: Details -> 3: One-time tracking code
 class RaiseConcernScreen extends ConsumerStatefulWidget {
   const RaiseConcernScreen({super.key});
 
@@ -17,7 +18,7 @@ class RaiseConcernScreen extends ConsumerStatefulWidget {
 
 class _RaiseConcernScreenState extends ConsumerState<RaiseConcernScreen> {
   int _step = 0;
-  ComplaintRoute _route = ComplaintRoute.society;
+  ConcernRoute _route = ConcernRoute.society;
   String _category = 'Academic';
   final _textCtrl = TextEditingController();
   bool _submitting = false;
@@ -46,18 +47,18 @@ class _RaiseConcernScreenState extends ConsumerState<RaiseConcernScreen> {
     }
     setState(() => _submitting = true);
     try {
-      final code = await ref.read(repositoryProvider).submitAnonymousComplaint(
+      final created = await ref.read(appRepositoryProvider).submitConcern(
             route: _route,
             category: _category,
-            text: _textCtrl.text,
+            text: _textCtrl.text.trim(),
           );
       if (mounted) {
         setState(() {
-          _trackingCode = code;
+          _trackingCode = created.trackingCode ?? '';
           _step = 3;
         });
       }
-    } on AuthFailure catch (e) {
+    } on ApiException catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text(e.message)));
@@ -116,7 +117,7 @@ class _RaiseConcernScreenState extends ConsumerState<RaiseConcernScreen> {
           Text('Raise a concern', style: text.headlineLarge),
           const SizedBox(height: AppSpacing.md),
           Text(
-            'Your identity is never stored with this report. No user ID, email, or name is saved.',
+            'Your identity is never stored with this report. No user ID, email, or IP metadata is saved.',
             style: text.bodyLarge?.copyWith(color: AppColors.textSecondary),
           ),
           const SizedBox(height: AppSpacing.xl),
@@ -137,7 +138,7 @@ class _RaiseConcernScreenState extends ConsumerState<RaiseConcernScreen> {
                       Text('Anonymous by design', style: text.titleSmall),
                       const SizedBox(height: 2),
                       Text(
-                        'You receive a private tracking code to check status and read replies.',
+                        'You receive a one-time tracking code to check status and read replies.',
                         style: text.bodySmall,
                       ),
                     ],
@@ -176,29 +177,29 @@ class _RaiseConcernScreenState extends ConsumerState<RaiseConcernScreen> {
         children: [
           Text('Who should see this?', style: text.headlineMedium),
           const SizedBox(height: AppSpacing.lg),
-          RadioGroup<ComplaintRoute>(
+          RadioGroup<ConcernRoute>(
             groupValue: _route,
             onChanged: (v) {
               if (v != null) setState(() => _route = v);
             },
-            child: Column(
+            child: const Column(
               children: [
-                RadioListTile<ComplaintRoute>(
+                RadioListTile<ConcernRoute>(
                   contentPadding: EdgeInsets.zero,
-                  value: ComplaintRoute.society,
+                  value: ConcernRoute.society,
                   activeColor: AppColors.primary,
-                  title: const Text('Society grievance'),
-                  subtitle: const Text(
+                  title: Text('Society grievance'),
+                  subtitle: Text(
                     'Read by the General Secretary and the Faculty Advisor.',
                   ),
                 ),
-                const Divider(),
-                RadioListTile<ComplaintRoute>(
+                Divider(),
+                RadioListTile<ConcernRoute>(
                   contentPadding: EdgeInsets.zero,
-                  value: ComplaintRoute.advisor,
+                  value: ConcernRoute.advisor,
                   activeColor: AppColors.primary,
-                  title: const Text('Faculty Advisor only'),
-                  subtitle: const Text(
+                  title: Text('Faculty Advisor only'),
+                  subtitle: Text(
                     'Use this if the concern involves the committee or GS.',
                   ),
                 ),
@@ -252,11 +253,11 @@ class _RaiseConcernScreenState extends ConsumerState<RaiseConcernScreen> {
               TextField(
                 controller: _textCtrl,
                 maxLines: 6,
-                maxLength: 1000,
+                maxLength: 2000,
                 onChanged: (_) => setState(() {}),
                 decoration: const InputDecoration(
                   hintText:
-                      'Describe the concern clearly (Bangla or English)…',
+                      'Describe the concern clearly (at least 10 characters, Bangla or English)…',
                 ),
               ),
             ],
@@ -292,14 +293,25 @@ class _RaiseConcernScreenState extends ConsumerState<RaiseConcernScreen> {
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          const Icon(Icons.check_circle_outline, size: 56, color: AppColors.ink),
+          const Icon(
+            Icons.check_circle_outline,
+            size: 56,
+            color: AppColors.ink,
+          ),
           const SizedBox(height: AppSpacing.lg),
           Text('Concern submitted', style: text.headlineMedium),
           const SizedBox(height: AppSpacing.sm),
-          Text(
-            "Save this code to check status. Your identity is not stored, so we can't recover it for you.",
-            style: text.bodySmall,
-            textAlign: TextAlign.center,
+          Container(
+            padding: const EdgeInsets.all(AppSpacing.md),
+            decoration: BoxDecoration(
+              color: AppColors.pendingBg,
+              borderRadius: BorderRadius.circular(AppRadius.sm),
+            ),
+            child: Text(
+              'Save this tracking code now. Because your concern is strictly anonymous and only a cryptographic hash is stored, this code is shown once and cannot be recovered.',
+              style: text.bodySmall?.copyWith(color: AppColors.pendingText),
+              textAlign: TextAlign.center,
+            ),
           ),
           const SizedBox(height: AppSpacing.xl),
           Container(
@@ -317,11 +329,9 @@ class _RaiseConcernScreenState extends ConsumerState<RaiseConcernScreen> {
                 Expanded(
                   child: SelectableText(
                     code,
-                    style: const TextStyle(
-                      fontFamily: 'monospace',
+                    style: AppTheme.mono(
                       fontSize: 20,
                       fontWeight: FontWeight.w700,
-                      color: AppColors.ink,
                     ),
                   ),
                 ),

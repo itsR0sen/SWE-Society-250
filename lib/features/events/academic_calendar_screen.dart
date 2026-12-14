@@ -1,13 +1,173 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/models/models.dart';
+import '../../core/network/api_client.dart';
 import '../../core/providers/app_providers.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/utils/auth_validators.dart';
 import '../../core/utils/formatters.dart';
 import '../../core/utils/link_launcher.dart';
 import '../../core/widgets/common_widgets.dart';
 
-/// Official SWE Department academic calendar (read-only agenda grouped by month).
+Future<bool> showCalendarEditorSheet(
+  BuildContext context,
+  WidgetRef ref, {
+  CalendarEntry? editing,
+}) async {
+  final formKey = GlobalKey<FormState>();
+  final titleCtrl = TextEditingController(text: editing?.title ?? '');
+  final sourceCtrl = TextEditingController(
+    text: editing?.sourceUrl ?? 'https://www.sust.edu/d/swe',
+  );
+  CalendarCategory cat = editing?.category ?? CalendarCategory.exam;
+  DateTime date =
+      editing?.entryDate ?? DateTime.now().add(const Duration(days: 7));
+  bool saving = false;
+
+  String fmtDateOnly(DateTime d) {
+    final y = d.year.toString().padLeft(4, '0');
+    final m = d.month.toString().padLeft(2, '0');
+    final day = d.day.toString().padLeft(2, '0');
+    return '$y-$m-$day';
+  }
+
+  final saved = await showModalBottomSheet<bool>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    showDragHandle: true,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setState) => Padding(
+        padding: EdgeInsets.fromLTRB(
+          24,
+          0,
+          24,
+          MediaQuery.of(ctx).viewInsets.bottom + 24,
+        ),
+        child: SingleChildScrollView(
+          child: Form(
+            key: formKey,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  editing == null
+                      ? 'New calendar entry'
+                      : 'Edit calendar entry',
+                  style: Theme.of(ctx).textTheme.headlineMedium,
+                ),
+                const SizedBox(height: AppSpacing.md),
+                TextFormField(
+                  controller: titleCtrl,
+                  validator: (v) => (v == null || v.trim().length < 2)
+                      ? 'Enter a title.'
+                      : null,
+                  decoration: const InputDecoration(labelText: 'Title *'),
+                ),
+                const SizedBox(height: AppSpacing.md),
+                DropdownButtonFormField<CalendarCategory>(
+                  initialValue: cat,
+                  decoration: const InputDecoration(labelText: 'Category'),
+                  items: CalendarCategory.values
+                      .map(
+                        (c) => DropdownMenuItem(value: c, child: Text(c.name)),
+                      )
+                      .toList(),
+                  onChanged: (v) {
+                    if (v != null) setState(() => cat = v);
+                  },
+                ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Date'),
+                  trailing: Text(
+                    AppFormatters.fullDate(date),
+                    style: AppTheme.tabular,
+                  ),
+                  onTap: () async {
+                    final d = await showDatePicker(
+                      context: ctx,
+                      initialDate: date,
+                      firstDate: DateTime(2020),
+                      lastDate: DateTime(2030),
+                    );
+                    if (d != null) setState(() => date = d);
+                  },
+                ),
+                TextFormField(
+                  controller: sourceCtrl,
+                  validator: AuthValidators.validateOptionalHttpsUrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Official department notice URL (https://)',
+                  ),
+                ),
+                const SizedBox(height: AppSpacing.lg),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton(
+                    onPressed: saving
+                        ? null
+                        : () async {
+                            if (!(formKey.currentState?.validate() ?? false)) {
+                              return;
+                            }
+                            setState(() => saving = true);
+                            try {
+                              final payload = <String, dynamic>{
+                                'entryDate': fmtDateOnly(date),
+                                'title': titleCtrl.text.trim(),
+                                'category': cat.wire,
+                                if (sourceCtrl.text.trim().isNotEmpty)
+                                  'sourceUrl': sourceCtrl.text.trim(),
+                              };
+                              final repo = ref.read(appRepositoryProvider);
+                              if (editing == null) {
+                                await repo.createCalendarEntry(payload);
+                              } else {
+                                await repo.updateCalendarEntry(
+                                  editing.id,
+                                  payload,
+                                );
+                              }
+                              ref.invalidate(calendarProvider);
+                              if (ctx.mounted) Navigator.of(ctx).pop(true);
+                            } on ApiException catch (e) {
+                              if (ctx.mounted) {
+                                ScaffoldMessenger.of(ctx).showSnackBar(
+                                  SnackBar(content: Text(e.message)),
+                                );
+                              }
+                            } finally {
+                              if (ctx.mounted) setState(() => saving = false);
+                            }
+                          },
+                    child: saving
+                        ? const SizedBox(
+                            width: 20,
+                            height: 20,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : Text(editing == null ? 'Save entry' : 'Save changes'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+
+  titleCtrl.dispose();
+  sourceCtrl.dispose();
+  return saved ?? false;
+}
+
+/// Official SWE Department academic calendar grouped by month.
 class AcademicCalendarScreen extends ConsumerStatefulWidget {
   const AcademicCalendarScreen({super.key});
 
@@ -27,8 +187,21 @@ class _AcademicCalendarScreenState
         CalendarCategory.society => ('Society', AppColors.primary, true),
       };
 
+  Future<void> _refresh() async {
+    ref.invalidate(calendarProvider);
+    await ref.read(calendarProvider.future);
+  }
+
   @override
   Widget build(BuildContext context) {
+    ref.listen<bool>(appResumedProvider, (prev, next) {
+      if (prev == false && next == true) {
+        ref.invalidate(calendarProvider);
+      }
+    });
+
+    final user = ref.watch(authProvider).value;
+    final canManage = user != null && user.isCommitteeOrAbove;
     final calAsync = ref.watch(calendarProvider);
     final text = Theme.of(context).textTheme;
 
@@ -36,6 +209,12 @@ class _AcademicCalendarScreenState
       appBar: AppBar(
         title: const Text('Academic calendar'),
         actions: [
+          if (canManage)
+            IconButton(
+              tooltip: 'Add entry',
+              icon: const Icon(Icons.add),
+              onPressed: () => showCalendarEditorSheet(context, ref),
+            ),
           Padding(
             padding: const EdgeInsets.only(right: AppSpacing.sm),
             child: FilterChip(
@@ -48,14 +227,18 @@ class _AcademicCalendarScreenState
       ),
       body: calAsync.when(
         loading: () => const SkeletonList(count: 4),
-        error: (_, _) => const EmptyStateView(
-          icon: Icons.error_outline,
+        error: (err, _) => ErrorRetryView(
           title: 'Could not load calendar',
+          subtitle: err is ApiException ? err.message : null,
+          onRetry: _refresh,
         ),
         data: (entries) {
           final visible = entries
-              .where((e) =>
-                  _showSocietyEvents || e.category != CalendarCategory.society)
+              .where(
+                (e) =>
+                    _showSocietyEvents ||
+                    e.category != CalendarCategory.society,
+              )
               .toList();
 
           final sourceUrl = entries
@@ -64,7 +247,7 @@ class _AcademicCalendarScreenState
 
           final grouped = <String, List<CalendarEntry>>{};
           for (final e in visible) {
-            final key = AppFormatters.monthYear(e.date);
+            final key = AppFormatters.monthYear(e.entryDate);
             grouped.putIfAbsent(key, () => []).add(e);
           }
 
@@ -118,7 +301,9 @@ class _AcademicCalendarScreenState
                           decoration: BoxDecoration(
                             shape: BoxShape.circle,
                             color: filled ? color : Colors.transparent,
-                            border: filled ? null : Border.all(color: color, width: 1.5),
+                            border: filled
+                                ? null
+                                : Border.all(color: color, width: 1.5),
                           ),
                         ),
                         const SizedBox(width: 6),
@@ -130,29 +315,42 @@ class _AcademicCalendarScreenState
               ),
               const Divider(),
               Expanded(
-                child: visible.isEmpty
-                    ? const EmptyStateView(
-                        icon: Icons.calendar_today_outlined,
-                        title: 'No calendar entries yet',
-                      )
-                    : ListView(
-                        children: [
-                          for (final group in grouped.entries) ...[
-                            Container(
-                              color: AppColors.surface2,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: AppSpacing.lg,
-                                vertical: AppSpacing.sm,
+                child: RefreshIndicator(
+                  color: AppColors.primary,
+                  onRefresh: _refresh,
+                  child: visible.isEmpty
+                      ? ListView(
+                          physics: const AlwaysScrollableScrollPhysics(),
+                          children: [
+                            SizedBox(
+                              height: MediaQuery.of(context).size.height * 0.45,
+                              child: const EmptyStateView(
+                                icon: Icons.calendar_today_outlined,
+                                title: 'No calendar entries yet',
                               ),
-                              child: Text(group.key, style: text.bodySmall),
                             ),
-                            for (int i = 0; i < group.value.length; i++) ...[
-                              _buildRow(group.value[i], text),
-                              if (i < group.value.length - 1) const Divider(),
+                          ],
+                        )
+                      : ListView(
+                          physics: const AlwaysScrollableScrollPhysics(),
+                          children: [
+                            for (final group in grouped.entries) ...[
+                              Container(
+                                color: AppColors.surface2,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: AppSpacing.lg,
+                                  vertical: AppSpacing.sm,
+                                ),
+                                child: Text(group.key, style: text.bodySmall),
+                              ),
+                              for (int i = 0; i < group.value.length; i++) ...[
+                                _buildRow(group.value[i], text, canManage),
+                                if (i < group.value.length - 1) const Divider(),
+                              ],
                             ],
                           ],
-                        ],
-                      ),
+                        ),
+                ),
               ),
             ],
           );
@@ -161,7 +359,7 @@ class _AcademicCalendarScreenState
     );
   }
 
-  Widget _buildRow(CalendarEntry entry, TextTheme text) {
+  Widget _buildRow(CalendarEntry entry, TextTheme text, bool canManage) {
     final (label, color, filled) = _categoryStyle(entry.category);
     return Padding(
       padding: const EdgeInsets.all(AppSpacing.lg),
@@ -171,7 +369,7 @@ class _AcademicCalendarScreenState
           SizedBox(
             width: 64,
             child: Text(
-              AppFormatters.shortDate(entry.date),
+              AppFormatters.shortDate(entry.entryDate),
               style: text.titleSmall?.merge(AppTheme.tabular),
             ),
           ),
@@ -189,8 +387,9 @@ class _AcademicCalendarScreenState
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
                         color: filled ? color : Colors.transparent,
-                        border:
-                            filled ? null : Border.all(color: color, width: 1.5),
+                        border: filled
+                            ? null
+                            : Border.all(color: color, width: 1.5),
                       ),
                     ),
                     const SizedBox(width: 6),
@@ -207,6 +406,42 @@ class _AcademicCalendarScreenState
               ],
             ),
           ),
+          if (canManage)
+            PopupMenuButton<String>(
+              icon: const Icon(
+                Icons.more_horiz,
+                size: 18,
+                color: AppColors.textSecondary,
+              ),
+              onSelected: (v) async {
+                if (v == 'edit') {
+                  await showCalendarEditorSheet(context, ref, editing: entry);
+                } else if (v == 'delete') {
+                  final ok = await showConfirmDialog(
+                    context,
+                    title: 'Delete entry',
+                    message: 'Remove "${entry.title}"?',
+                    confirmLabel: 'Delete',
+                  );
+                  if (!ok) return;
+                  try {
+                    await ref
+                        .read(appRepositoryProvider)
+                        .deleteCalendarEntry(entry.id);
+                    ref.invalidate(calendarProvider);
+                  } on ApiException catch (e) {
+                    if (mounted) {
+                      ScaffoldMessenger.of(context)
+                          .showSnackBar(SnackBar(content: Text(e.message)));
+                    }
+                  }
+                }
+              },
+              itemBuilder: (_) => const [
+                PopupMenuItem(value: 'edit', child: Text('Edit')),
+                PopupMenuItem(value: 'delete', child: Text('Delete')),
+              ],
+            ),
         ],
       ),
     );

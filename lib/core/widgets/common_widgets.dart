@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import '../models/models.dart';
+import '../providers/app_providers.dart';
 import '../theme/app_theme.dart';
 
 class AppAvatar extends StatelessWidget {
@@ -15,7 +18,11 @@ class AppAvatar extends StatelessWidget {
   });
 
   String get _initials {
-    final parts = name.trim().split(RegExp(r'\s+')).where((p) => p.isNotEmpty).toList();
+    final parts = name
+        .trim()
+        .split(RegExp(r'\s+'))
+        .where((p) => p.isNotEmpty)
+        .toList();
     if (parts.isEmpty) return '?';
     if (parts.length == 1) return parts.first.substring(0, 1).toUpperCase();
     return '${parts.first[0]}${parts.last[0]}'.toUpperCase();
@@ -162,7 +169,11 @@ class PostStatusChip extends StatelessWidget {
           ],
           Text(
             label,
-            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: fg),
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: fg,
+            ),
           ),
         ],
       ),
@@ -170,19 +181,22 @@ class PostStatusChip extends StatelessWidget {
   }
 }
 
-class ComplaintStatusChip extends StatelessWidget {
-  final ComplaintStatus status;
-  const ComplaintStatusChip({super.key, required this.status});
+class ConcernStatusChip extends StatelessWidget {
+  final ConcernStatus status;
+  const ConcernStatusChip({super.key, required this.status});
 
   @override
   Widget build(BuildContext context) {
     final (label, bg, fg) = switch (status) {
-      ComplaintStatus.submitted => ('Submitted', AppColors.pendingBg, AppColors.pendingText),
-      ComplaintStatus.underReview => ('Under review', AppColors.pendingBg, AppColors.pendingText),
-      ComplaintStatus.escalated => ('Escalated', AppColors.ink, Colors.white),
-      ComplaintStatus.forwarded => ('Forwarded', AppColors.surface2, AppColors.ink),
-      ComplaintStatus.resolved => ('Resolved', AppColors.surface2, AppColors.ink),
-      ComplaintStatus.dismissed => ('Dismissed', AppColors.surface2, AppColors.textSecondary),
+      ConcernStatus.submitted =>
+        ('Submitted', AppColors.pendingBg, AppColors.pendingText),
+      ConcernStatus.underReview =>
+        ('Under review', AppColors.pendingBg, AppColors.pendingText),
+      ConcernStatus.escalated => ('Escalated', AppColors.ink, Colors.white),
+      ConcernStatus.forwarded => ('Forwarded', AppColors.surface2, AppColors.ink),
+      ConcernStatus.resolved => ('Resolved', AppColors.surface2, AppColors.ink),
+      ConcernStatus.dismissed =>
+        ('Dismissed', AppColors.surface2, AppColors.textSecondary),
     };
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -251,6 +265,55 @@ class EmptyStateView extends StatelessWidget {
   }
 }
 
+class ErrorRetryView extends StatelessWidget {
+  final String title;
+  final String? subtitle;
+  final VoidCallback onRetry;
+  final IconData icon;
+
+  const ErrorRetryView({
+    super.key,
+    this.title = 'Something went wrong',
+    this.subtitle = 'Check your connection and try again.',
+    required this.onRetry,
+    this.icon = Icons.wifi_off_outlined,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return EmptyStateView(
+      icon: icon,
+      title: title,
+      subtitle: subtitle,
+      actionLabel: 'Retry',
+      onAction: onRetry,
+    );
+  }
+}
+
+class NotificationBellButton extends ConsumerWidget {
+  const NotificationBellButton({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final unread = ref.watch(unreadNotificationCountProvider);
+    return IconButton(
+      tooltip: 'Notifications',
+      onPressed: () => context.push('/notifications'),
+      icon: Badge(
+        isLabelVisible: unread > 0,
+        backgroundColor: AppColors.primary,
+        textColor: Colors.white,
+        label: Text(
+          unread > 99 ? '99+' : '$unread',
+          style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w600),
+        ),
+        child: const Icon(Icons.notifications_outlined),
+      ),
+    );
+  }
+}
+
 /// Flat grey skeleton list (no shimmer gradient, per Unslop Protocol).
 class SkeletonList extends StatelessWidget {
   final int count;
@@ -290,7 +353,11 @@ class SkeletonList extends StatelessWidget {
               ],
             ),
             const SizedBox(height: AppSpacing.md),
-            Container(width: double.infinity, height: 14, color: AppColors.surface2),
+            Container(
+              width: double.infinity,
+              height: 14,
+              color: AppColors.surface2,
+            ),
             const SizedBox(height: 6),
             Container(width: 220, height: 14, color: AppColors.surface2),
           ],

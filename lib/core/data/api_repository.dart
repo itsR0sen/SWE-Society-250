@@ -1,316 +1,273 @@
-import 'dart:async';
-import 'dart:convert';
-import 'dart:io';
 import '../models/models.dart';
+import '../network/api_client.dart';
+import '../network/token_store.dart';
 import 'app_repository.dart';
 
-/// Production REST API repository backed by Node.js + Express + PostgreSQL.
-/// Zero mock responses: all data reads and writes persist in PostgreSQL.
 class ApiRepository implements AppRepository {
-  final String baseUrl;
-  final HttpClient _client = HttpClient();
-  final _userController = StreamController<AppUser?>.broadcast();
-  final _refreshTick = StreamController<int>.broadcast();
-  final Map<String, ReactionType?> _myReactionsCache = {};
+  final ApiClient apiClient;
+  final TokenStore tokenStore;
 
-  String? _accessToken;
-  String? _refreshToken;
-  AppUser? _apiUser;
-  String? lastDemoResetCode;
-  bool _initialized = false;
-  int _tick = 0;
+  const ApiRepository({
+    required this.apiClient,
+    required this.tokenStore,
+  });
 
-  ApiRepository({required this.baseUrl}) {
-    _client.connectionTimeout = const Duration(seconds: 10);
+  static Map<String, dynamic> _asMap(dynamic v) {
+    if (v is Map<String, dynamic>) return v;
+    if (v is Map) return v.map((k, val) => MapEntry(k.toString(), val));
+    return const {};
   }
 
-  @override
-  bool get isDemoMode => false;
-
-  @override
-  AppUser? get currentUser => _apiUser;
-
-  void _notifyDataChanged() {
-    _tick++;
-    if (!_refreshTick.isClosed) _refreshTick.add(_tick);
-  }
-
-  Stream<T> _liveQuery<T>(Future<T> Function() fetch) async* {
-    yield await fetch();
-    await for (final _ in _refreshTick.stream) {
-      if (_apiUser == null) continue;
-      try {
-        yield await fetch();
-      } catch (_) {}
-    }
-  }
-
-  File _sessionFile() {
-    final dir = Directory('${Directory.systemTemp.path}/sust_swe_society');
-    if (!dir.existsSync()) dir.createSync(recursive: true);
-    return File('${dir.path}/session.json');
-  }
-
-  Future<void> _saveTokens(String accessToken, String refreshToken) async {
-    _accessToken = accessToken;
-    _refreshToken = refreshToken;
-    try {
-      await _sessionFile().writeAsString(
-        jsonEncode({
-          'accessToken': accessToken,
-          'refreshToken': refreshToken,
-        }),
-        flush: true,
-      );
-    } catch (_) {}
-  }
-
-  Future<void> _clearTokens() async {
-    _accessToken = null;
-    _refreshToken = null;
-    _myReactionsCache.clear();
-    try {
-      final file = _sessionFile();
-      if (await file.exists()) await file.delete();
-    } catch (_) {}
-  }
-
-  Future<void> _restoreSession() async {
-    if (_initialized) return;
-    _initialized = true;
-    try {
-      final file = _sessionFile();
-      if (!await file.exists()) return;
-      final raw = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
-      _accessToken = raw['accessToken'] as String?;
-      _refreshToken = raw['refreshToken'] as String?;
-      if (_accessToken == null && _refreshToken == null) return;
-      final res = await _request('GET', '/api/users/me', authenticated: true);
-      _setApiUser(_parseUser(res['user'] as Map<String, dynamic>));
-    } catch (_) {
-      await _clearTokens();
-      _setApiUser(null);
-    }
-  }
-
-  void _setApiUser(AppUser? user) {
-    _apiUser = user;
-    if (!_userController.isClosed) _userController.add(user);
-    _notifyDataChanged();
-  }
-
-  AppUser _parseUser(Map<String, dynamic> map) {
-    final lastSignInRaw = map['lastSignInAt'] as String?;
-    return AppUser.fromMap(
-      map,
-      emailVerified: (map['emailVerified'] ?? false) as bool,
-      authProvider: (map['authProvider'] ?? 'password') as String,
-      lastSignInAt:
-          lastSignInRaw != null ? DateTime.tryParse(lastSignInRaw) : null,
-    );
-  }
-
-  PostItem _parsePost(Map<String, dynamic> map) {
-    final id = (map['id'] ?? '') as String;
-    final myR = map['myReaction'] as String?;
-    _myReactionsCache[id] = switch (myR) {
-      'like' => ReactionType.like,
-      'celebrate' => ReactionType.celebrate,
-      'insightful' => ReactionType.insightful,
-      _ => null,
-    };
-    return PostItem.fromMap(id, map);
-  }
-
-  Future<Map<String, dynamic>> _request(
-    String method,
-    String path, {
-    Map<String, dynamic>? body,
-    bool authenticated = false,
-    bool retried = false,
-  }) async {
-    final uri = Uri.parse('${baseUrl.replaceAll(RegExp(r'/$'), '')}$path');
-    final HttpClientResponse res;
-    try {
-      final req = await _client.openUrl(method, uri);
-      req.headers.contentType = ContentType.json;
-      if (authenticated && _accessToken != null) {
-        req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $_accessToken');
-      }
-      if (body != null) {
-        req.write(jsonEncode(body));
-      }
-      res = await req.close().timeout(const Duration(seconds: 15));
-    } on SocketException {
-      throw AuthFailure(
-        'network-error',
-        'Cannot reach server at $baseUrl. Make sure the backend is running.',
-      );
-    } on TimeoutException {
-      throw AuthFailure(
-        'timeout',
-        'Server at $baseUrl timed out. Make sure the backend is running.',
-      );
-    } on HttpException catch (e) {
-      throw AuthFailure('http-error', 'Connection error: ${e.message}');
-    }
-    final rawText = await res.transform(utf8.decoder).join();
-    Map<String, dynamic> data = {};
-    if (rawText.isNotEmpty) {
-      try {
-        final decoded = jsonDecode(rawText);
-        if (decoded is Map<String, dynamic>) data = decoded;
-      } catch (_) {}
-    }
-
-    if (res.statusCode == 401 &&
-        authenticated &&
-        !retried &&
-        _refreshToken != null) {
-      final refreshed = await _tryRefreshToken();
-      if (refreshed) {
-        return _request(
-          method,
-          path,
-          body: body,
-          authenticated: true,
-          retried: true,
-        );
-      }
-    }
-
-    if (res.statusCode < 200 || res.statusCode >= 300) {
-      throw AuthFailure(
-        (data['code'] ?? 'api-error') as String,
-        (data['message'] ?? 'Request failed (${res.statusCode}).') as String,
-      );
-    }
+  static Map<String, dynamic> _unwrap(
+    Map<String, dynamic> data,
+    String key,
+  ) {
+    final nested = data[key];
+    if (nested is Map) return _asMap(nested);
     return data;
   }
 
-  Future<bool> _tryRefreshToken() async {
-    final rt = _refreshToken;
-    if (rt == null) return false;
-    try {
-      final data = await _request(
-        'POST',
-        '/api/auth/refresh',
-        body: {'refreshToken': rt},
-      );
-      await _saveTokens(
-        data['accessToken'] as String,
-        data['refreshToken'] as String,
-      );
-      if (data['user'] is Map<String, dynamic>) {
-        _setApiUser(_parseUser(data['user'] as Map<String, dynamic>));
-      }
-      return true;
-    } catch (_) {
-      await _clearTokens();
-      _setApiUser(null);
-      return false;
+  static List<dynamic> _unwrapList(
+    Map<String, dynamic> data,
+    List<String> candidateKeys,
+  ) {
+    for (final k in candidateKeys) {
+      final v = data[k];
+      if (v is List) return v;
     }
+    return const [];
+  }
+
+  static String _formatDateOnly(DateTime d) {
+    final y = d.year.toString().padLeft(4, '0');
+    final m = d.month.toString().padLeft(2, '0');
+    final day = d.day.toString().padLeft(2, '0');
+    return '$y-$m-$day';
+  }
+
+  Future<void> _saveTokensFromResponse(Map<String, dynamic> data) async {
+    final access = data['accessToken'];
+    final refresh = data['refreshToken'];
+    if (access is String &&
+        access.isNotEmpty &&
+        refresh is String &&
+        refresh.isNotEmpty) {
+      await tokenStore.saveTokens(
+        accessToken: access,
+        refreshToken: refresh,
+      );
+    }
+  }
+
+  // ==================== PLATFORM ====================
+
+  @override
+  Future<PublicSettings> getPublicSettings() async {
+    final data = await apiClient.getJson('/api/v1/settings/public', auth: false);
+    return PublicSettings.fromJson(_unwrap(data, 'settings'));
+  }
+
+  @override
+  Future<PublicSettings> updateIdentitySettings({
+    String? studentEmailDomain,
+    String? studentDeptCode,
+    int? minSessionYear,
+    int? rollMin,
+    int? rollMax,
+    String? facultyEmailDomain,
+    List<String>? facultyDeptCodes,
+    int? membershipFeeBdt,
+    int? concernOverdueDays,
+    required String stepUpToken,
+  }) async {
+    final data = await apiClient.putJson(
+      '/api/v1/settings/identity',
+      stepUpToken: stepUpToken,
+      body: {
+        'studentEmailDomain': ?studentEmailDomain,
+        'studentDeptCode': ?studentDeptCode,
+        'minSessionYear': ?minSessionYear,
+        'rollMin': ?rollMin,
+        'rollMax': ?rollMax,
+        'facultyEmailDomain': ?facultyEmailDomain,
+        'facultyDeptCodes': ?facultyDeptCodes,
+        'membershipFeeBdt': ?membershipFeeBdt,
+        'concernOverdueDays': ?concernOverdueDays,
+      },
+    );
+    return PublicSettings.fromJson(_unwrap(data, 'settings'));
   }
 
   // ==================== AUTH & PROFILE ====================
 
   @override
-  Stream<AppUser?> watchCurrentUser() async* {
-    await _restoreSession();
-    yield _apiUser;
-    yield* _userController.stream;
-  }
-
-  @override
-  Future<AppUser?> signInWithGoogle({bool asAlumni = false}) async {
-    throw const AuthFailure(
-      'google-not-configured',
-      'Use email & password sign-in with the PostgreSQL backend.',
-    );
-  }
-
-  @override
-  Future<AppUser?> registerWithEmailPassword({
-    required String name,
-    required String email,
-    required String password,
-    required UserType type,
-  }) async {
-    final data = await _request(
-      'POST',
-      '/api/auth/register',
-      body: {
-        'name': name.trim(),
-        'email': email.trim(),
-        'password': password,
-        'type': type.name,
-      },
-    );
-    await _saveTokens(
-      data['accessToken'] as String,
-      data['refreshToken'] as String,
-    );
-    final user = _parseUser(data['user'] as Map<String, dynamic>);
-    _setApiUser(user);
-    return user;
-  }
-
-  @override
-  Future<AppUser?> signInWithEmailPassword({
-    required String email,
-    required String password,
-  }) async {
-    final data = await _request(
-      'POST',
-      '/api/auth/login',
-      body: {'email': email.trim(), 'password': password},
-    );
-    await _saveTokens(
-      data['accessToken'] as String,
-      data['refreshToken'] as String,
-    );
-    final user = _parseUser(data['user'] as Map<String, dynamic>);
-    _setApiUser(user);
-    return user;
-  }
-
-  @override
-  Future<void> sendEmailVerification() async {
-    await _request('POST', '/api/auth/resend-verification', authenticated: true);
-  }
-
-  @override
-  Future<bool> reloadAndCheckEmailVerified() async {
-    final data = await _request(
-      'POST',
-      '/api/auth/verify-email-confirm',
-      authenticated: true,
-    );
-    final user = _parseUser(data['user'] as Map<String, dynamic>);
-    _setApiUser(user);
-    return user.emailVerified;
-  }
-
-  @override
-  Future<void> sendPasswordResetEmail(String email) async {
-    final data = await _request(
-      'POST',
-      '/api/auth/forgot-password',
+  Future<AuthIdentifyResult> identifyEmail(String email) async {
+    final data = await apiClient.postJson(
+      '/api/v1/auth/identify',
+      auth: false,
       body: {'email': email.trim()},
     );
-    lastDemoResetCode = data['demoResetCode'] as String?;
+    return AuthIdentifyResult.fromJson(data);
   }
 
   @override
-  Future<void> confirmPasswordReset({
-    required String code,
+  Future<AppUser?> signUp({
+    required String email,
+    required String password,
+    required String fullName,
+  }) async {
+    final data = await apiClient.postJson(
+      '/api/v1/auth/signup',
+      auth: false,
+      body: {
+        'email': email.trim(),
+        'password': password,
+        'fullName': fullName.trim(),
+      },
+    );
+    await _saveTokensFromResponse(data);
+    if (data['user'] is Map) {
+      return AppUser.fromJson(_asMap(data['user']));
+    }
+    if (data.containsKey('personId')) {
+      return AppUser.fromJson(data);
+    }
+    return null;
+  }
+
+  @override
+  Future<AppUser> verifyOtp({
+    required String email,
+    required String otp,
+  }) async {
+    final data = await apiClient.postJson(
+      '/api/v1/auth/verify-otp',
+      auth: false,
+      body: {
+        'email': email.trim(),
+        'otp': otp.trim(),
+      },
+    );
+    await _saveTokensFromResponse(data);
+    return AppUser.fromJson(_unwrap(data, 'user'));
+  }
+
+  @override
+  Future<int> resendOtp({
+    required String email,
+    required String purpose,
+  }) async {
+    final data = await apiClient.postJson(
+      '/api/v1/auth/resend-otp',
+      auth: false,
+      body: {
+        'email': email.trim(),
+        'purpose': purpose,
+      },
+    );
+    final raw = data['cooldownSec'] ?? data['cooldownSecRemaining'];
+    return raw is num ? raw.toInt() : 60;
+  }
+
+  @override
+  Future<AppUser> login({
+    required String email,
+    required String password,
+  }) async {
+    final data = await apiClient.postJson(
+      '/api/v1/auth/login',
+      auth: false,
+      body: {
+        'email': email.trim(),
+        'password': password,
+      },
+    );
+    await _saveTokensFromResponse(data);
+    return AppUser.fromJson(_unwrap(data, 'user'));
+  }
+
+  @override
+  Future<AppUser?> restoreSession() async {
+    final access = await tokenStore.getAccessToken();
+    final refresh = await tokenStore.getRefreshToken();
+    if ((access == null || access.isEmpty) &&
+        (refresh == null || refresh.isEmpty)) {
+      return null;
+    }
+    try {
+      return await getMe();
+    } on ApiException catch (e) {
+      if (e.isUnauthorized) {
+        await tokenStore.clear();
+        return null;
+      }
+      rethrow;
+    }
+  }
+
+  @override
+  Future<AppUser> getMe() async {
+    final data = await apiClient.getJson('/api/v1/auth/me');
+    return AppUser.fromJson(_unwrap(data, 'user'));
+  }
+
+  @override
+  Future<void> logout() async {
+    final refreshToken = await tokenStore.getRefreshToken();
+    try {
+      if (refreshToken != null && refreshToken.isNotEmpty) {
+        await apiClient.postJson(
+          '/api/v1/auth/logout',
+          body: {'refreshToken': refreshToken},
+        );
+      }
+    } catch (_) {
+      // Always clear local session even if server logout fails.
+    } finally {
+      await tokenStore.clear();
+    }
+  }
+
+  @override
+  Future<void> forgotPassword(String email) async {
+    await apiClient.postJson(
+      '/api/v1/auth/forgot-password',
+      auth: false,
+      body: {'email': email.trim()},
+    );
+  }
+
+  @override
+  Future<void> resetPassword({
+    required String email,
+    required String otp,
     required String newPassword,
   }) async {
-    await _request(
-      'POST',
-      '/api/auth/reset-password',
-      body: {'code': code.trim(), 'newPassword': newPassword},
+    await apiClient.postJson(
+      '/api/v1/auth/reset-password',
+      auth: false,
+      body: {
+        'email': email.trim(),
+        'otp': otp.trim(),
+        'newPassword': newPassword,
+      },
     );
+  }
+
+  @override
+  Future<String> stepUp(String password) async {
+    final data = await apiClient.postJson(
+      '/api/v1/auth/step-up',
+      body: {'password': password},
+    );
+    final token = data['stepUpToken'] as String?;
+    if (token == null || token.isEmpty) {
+      throw const ApiException(
+        code: 'missing_step_up_token',
+        message: 'Server did not return a step-up token.',
+      );
+    }
+    return token;
   }
 
   @override
@@ -318,643 +275,822 @@ class ApiRepository implements AppRepository {
     required String currentPassword,
     required String newPassword,
   }) async {
-    final data = await _request(
-      'POST',
-      '/api/auth/change-password',
-      authenticated: true,
-      body: {'currentPassword': currentPassword, 'newPassword': newPassword},
+    await apiClient.postJson(
+      '/api/v1/auth/change-password',
+      body: {
+        'currentPassword': currentPassword,
+        'newPassword': newPassword,
+      },
     );
-    if (data['accessToken'] is String && data['refreshToken'] is String) {
-      await _saveTokens(
-        data['accessToken'] as String,
-        data['refreshToken'] as String,
+    await tokenStore.clear();
+  }
+
+  @override
+  Future<AppUser> completeOnboarding(Map<String, dynamic> payload) async {
+    final data = await apiClient.putJson(
+      '/api/v1/auth/onboarding',
+      body: payload,
+    );
+    return AppUser.fromJson(_unwrap(data, 'user'));
+  }
+
+  @override
+  Future<AppUser> updateMyProfile(Map<String, dynamic> payload) async {
+    final data = await apiClient.patchJson(
+      '/api/v1/auth/me',
+      body: payload,
+    );
+    return AppUser.fromJson(_unwrap(data, 'user'));
+  }
+
+  // ==================== DIRECTORY & PERSONS ====================
+
+  @override
+  Future<CursorPage<PersonSummary>> listMembers({
+    String? q,
+    String? session,
+    String? cursor,
+    int limit = 20,
+  }) async {
+    final data = await apiClient.getJson(
+      '/api/v1/directory/members',
+      queryParameters: {
+        'q': ?q,
+        'session': ?session,
+        'cursor': ?cursor,
+        'limit': limit,
+      },
+    );
+    return CursorPage.fromJson(data, PersonSummary.fromJson);
+  }
+
+  @override
+  Future<CursorPage<PersonSummary>> listAlumni({
+    String? q,
+    String? session,
+    String? domain,
+    bool? openToMentor,
+    String? cursor,
+    int limit = 20,
+  }) async {
+    final data = await apiClient.getJson(
+      '/api/v1/directory/alumni',
+      queryParameters: {
+        'q': ?q,
+        'session': ?session,
+        'domain': ?domain,
+        if (openToMentor != null) 'openToMentor': openToMentor,
+        'cursor': ?cursor,
+        'limit': limit,
+      },
+    );
+    return CursorPage.fromJson(data, PersonSummary.fromJson);
+  }
+
+  @override
+  Future<CursorPage<PersonSummary>> listFaculty({
+    String? q,
+    String? deptCode,
+    String? cursor,
+    int limit = 20,
+  }) async {
+    final data = await apiClient.getJson(
+      '/api/v1/directory/faculty',
+      queryParameters: {
+        'q': ?q,
+        'deptCode': ?deptCode,
+        'cursor': ?cursor,
+        'limit': limit,
+      },
+    );
+    return CursorPage.fromJson(data, PersonSummary.fromJson);
+  }
+
+  @override
+  Future<PersonSummary> getDirectoryPerson(String personId) async {
+    final data = await apiClient.getJson('/api/v1/directory/people/$personId');
+    return PersonSummary.fromJson(_unwrap(data, 'person'));
+  }
+
+  @override
+  Future<CursorPage<PersonSummary>> listPersons({
+    String? q,
+    PersonKind? kind,
+    UserStatus? status,
+    bool? pendingApproval,
+    String? cursor,
+    int limit = 20,
+  }) async {
+    final data = await apiClient.getJson(
+      '/api/v1/persons',
+      queryParameters: {
+        'q': ?q,
+        if (kind != null) 'kind': kind.wire,
+        if (status != null) 'status': status.wire,
+        if (pendingApproval != null) 'pendingApproval': pendingApproval,
+        'cursor': ?cursor,
+        'limit': limit,
+      },
+    );
+    return CursorPage.fromJson(data, PersonSummary.fromJson);
+  }
+
+  @override
+  Future<PersonSummary> createPerson(Map<String, dynamic> payload) async {
+    final data = await apiClient.postJson('/api/v1/persons', body: payload);
+    return PersonSummary.fromJson(_unwrap(data, 'person'));
+  }
+
+  @override
+  Future<PersonSummary> updatePerson(
+    String personId,
+    Map<String, dynamic> payload,
+  ) async {
+    final data = await apiClient.patchJson(
+      '/api/v1/persons/$personId',
+      body: payload,
+    );
+    return PersonSummary.fromJson(_unwrap(data, 'person'));
+  }
+
+  @override
+  Future<void> approveAlumni(String personId, {required bool approved}) async {
+    await apiClient.postJson(
+      '/api/v1/persons/$personId/approve',
+      body: {'approved': approved},
+    );
+  }
+
+  @override
+  Future<CsvImportResult> importPersonsCsv({
+    required String csv,
+    required bool dryRun,
+  }) async {
+    final data = await apiClient.postJson(
+      '/api/v1/persons/import',
+      queryParameters: {'dryRun': dryRun},
+      body: {'csv': csv},
+    );
+    return CsvImportResult.fromJson(data);
+  }
+
+  @override
+  Future<void> grantRole(
+    String personId,
+    PersonRole role, {
+    String? stepUpToken,
+  }) async {
+    await apiClient.postJson(
+      '/api/v1/persons/$personId/roles',
+      stepUpToken: stepUpToken,
+      body: {'role': role.wire},
+    );
+  }
+
+  @override
+  Future<void> revokeRole(
+    String personId,
+    PersonRole role, {
+    String? stepUpToken,
+  }) async {
+    await apiClient.deleteJson(
+      '/api/v1/persons/$personId/roles/${role.wire}',
+      stepUpToken: stepUpToken,
+    );
+  }
+
+  // ==================== COMMITTEE & GS HANDOVER ====================
+
+  @override
+  Future<List<CommitteePosition>> listCommitteePositions() async {
+    final data = await apiClient.getJson('/api/v1/committee/positions');
+    return _unwrapList(data, const ['items', 'positions', 'data'])
+        .map((e) => CommitteePosition.fromJson(_asMap(e)))
+        .toList();
+  }
+
+  @override
+  Future<({CommitteeTerm? term, List<CommitteeMember> members})>
+      getActiveCommittee() async {
+    final data = await apiClient.getJson('/api/v1/committee/active');
+    if (data.isEmpty || (data['id'] == null && data['term'] == null)) {
+      return (term: null, members: const <CommitteeMember>[]);
+    }
+    if (data['term'] is Map) {
+      final membersRaw = _unwrapList(data, const ['members', 'items']);
+      return (
+        term: CommitteeTerm.fromJson(_asMap(data['term'])),
+        members: membersRaw
+            .map((e) => CommitteeMember.fromJson(_asMap(e)))
+            .toList(),
       );
     }
-  }
-
-  @override
-  Future<void> refreshSession() async {
-    final ok = await _tryRefreshToken();
-    if (!ok) {
-      throw const AuthFailure('session-expired', 'Please sign in again.');
-    }
-  }
-
-  @override
-  Future<void> signOut() async {
-    final rt = _refreshToken;
-    if (rt != null) {
-      try {
-        await _request('POST', '/api/auth/logout', body: {'refreshToken': rt});
-      } catch (_) {}
-    }
-    await _clearTokens();
-    _setApiUser(null);
-  }
-
-  @override
-  Future<void> completeOnboarding(AppUser updatedUser) async {
-    final data = await _request(
-      'PUT',
-      '/api/users/me/onboarding',
-      authenticated: true,
-      body: updatedUser.toMap(),
+    final membersRaw = _unwrapList(data, const ['members', 'items']);
+    return (
+      term: CommitteeTerm.fromJson(data),
+      members: membersRaw
+          .map((e) => CommitteeMember.fromJson(_asMap(e)))
+          .toList(),
     );
-    _setApiUser(_parseUser(data['user'] as Map<String, dynamic>));
   }
 
   @override
-  Future<void> updateMyProfile(AppUser updatedUser) async {
-    final data = await _request(
-      'PATCH',
-      '/api/users/me',
-      authenticated: true,
-      body: updatedUser.toMap(),
+  Future<List<CommitteeTerm>> listCommitteeTerms() async {
+    final data = await apiClient.getJson('/api/v1/committee/terms');
+    return _unwrapList(data, const ['items', 'terms', 'data'])
+        .map((e) => CommitteeTerm.fromJson(_asMap(e)))
+        .toList();
+  }
+
+  @override
+  Future<({CommitteeTerm term, List<CommitteeMember> members})>
+      getCommitteeTerm(String termId) async {
+    final data = await apiClient.getJson('/api/v1/committee/terms/$termId');
+    final termRaw = data['term'] is Map ? _asMap(data['term']) : data;
+    final membersRaw = _unwrapList(data, const ['members', 'items']);
+    return (
+      term: CommitteeTerm.fromJson(termRaw),
+      members: membersRaw
+          .map((e) => CommitteeMember.fromJson(_asMap(e)))
+          .toList(),
     );
-    _setApiUser(_parseUser(data['user'] as Map<String, dynamic>));
   }
 
   @override
-  Future<void> switchDemoRole(
-    UserRole role, {
-    bool? isMember,
-    UserType? type,
-  }) async {}
-
-  // ==================== USERS DIRECTORY ====================
-
-  @override
-  Stream<List<AppUser>> watchAllUsers() => _liveQuery(() async {
-        final path = (_apiUser?.isModeratorOrAbove ?? false)
-            ? '/api/admin/users'
-            : '/api/users';
-        final data = await _request('GET', path, authenticated: true);
-        final list = (data['users'] as List? ?? const []);
-        return list
-            .map((e) => _parseUser(e as Map<String, dynamic>))
-            .toList();
-      });
-
-  @override
-  Future<AppUser?> getUserById(String uid) async {
-    try {
-      final data =
-          await _request('GET', '/api/users/$uid', authenticated: true);
-      return _parseUser(data['user'] as Map<String, dynamic>);
-    } catch (_) {
-      return null;
-    }
+  Future<CommitteeTerm> createCommitteeTerm({
+    required String name,
+    required String session,
+    required TermStatus status,
+    DateTime? startsAt,
+    DateTime? endsAt,
+  }) async {
+    final data = await apiClient.postJson(
+      '/api/v1/committee/terms',
+      body: {
+        'name': name.trim(),
+        'session': session.trim(),
+        'status': status.wire,
+        if (startsAt != null) 'startsAt': _formatDateOnly(startsAt),
+        if (endsAt != null) 'endsAt': _formatDateOnly(endsAt),
+      },
+    );
+    return CommitteeTerm.fromJson(_unwrap(data, 'term'));
   }
 
-  // ==================== FEED, REACTIONS, COMMENTS ====================
+  @override
+  Future<CommitteeTerm> updateCommitteeTerm(
+    String termId, {
+    String? name,
+    String? session,
+    DateTime? startsAt,
+    DateTime? endsAt,
+  }) async {
+    final data = await apiClient.patchJson(
+      '/api/v1/committee/terms/$termId',
+      body: {
+        if (name != null) 'name': name.trim(),
+        if (session != null) 'session': session.trim(),
+        if (startsAt != null) 'startsAt': _formatDateOnly(startsAt),
+        if (endsAt != null) 'endsAt': _formatDateOnly(endsAt),
+      },
+    );
+    return CommitteeTerm.fromJson(_unwrap(data, 'term'));
+  }
 
   @override
-  Stream<List<PostItem>> watchLivePosts({int limit = 20}) => _liveQuery(() async {
-        final data = await _request(
-          'GET',
-          '/api/posts?limit=$limit',
-          authenticated: true,
-        );
-        return (data['posts'] as List? ?? const [])
-            .map((e) => _parsePost(e as Map<String, dynamic>))
-            .toList();
-      });
+  Future<List<CommitteeMember>> replaceCommitteeMembers(
+    String termId,
+    List<Map<String, dynamic>> members,
+  ) async {
+    final data = await apiClient.putJson(
+      '/api/v1/committee/terms/$termId/members',
+      body: {'members': members},
+    );
+    return _unwrapList(data, const ['members', 'items'])
+        .map((e) => CommitteeMember.fromJson(_asMap(e)))
+        .toList();
+  }
 
   @override
-  Stream<List<PostItem>> watchMyPosts(String uid) => _liveQuery(() async {
-        final data =
-            await _request('GET', '/api/posts/mine', authenticated: true);
-        return (data['posts'] as List? ?? const [])
-            .map((e) => _parsePost(e as Map<String, dynamic>))
-            .toList();
-      });
+  Future<void> activateCommitteeTerm(
+    String termId, {
+    required String gsPersonId,
+    bool keepOutgoingAsAdmin = false,
+    required String stepUpToken,
+  }) async {
+    await apiClient.postJson(
+      '/api/v1/committee/terms/$termId/activate',
+      stepUpToken: stepUpToken,
+      body: {
+        'gsPersonId': gsPersonId,
+        'keepOutgoingAsAdmin': keepOutgoingAsAdmin,
+      },
+    );
+  }
+
+  // ==================== MEMBERSHIPS ====================
 
   @override
-  Stream<List<PostItem>> watchPendingPosts() => _liveQuery(() async {
-        final data =
-            await _request('GET', '/api/posts/pending', authenticated: true);
-        return (data['posts'] as List? ?? const [])
-            .map((e) => _parsePost(e as Map<String, dynamic>))
-            .toList();
-      });
+  Future<MyMembershipSummary> getMyMembership() async {
+    final data = await apiClient.getJson('/api/v1/memberships/me');
+    return MyMembershipSummary.fromJson(data);
+  }
 
   @override
-  Stream<PostItem?> watchPost(String postId) => _liveQuery(() async {
-        try {
-          final data = await _request(
-            'GET',
-            '/api/posts/$postId',
-            authenticated: true,
-          );
-          return _parsePost(data['post'] as Map<String, dynamic>);
-        } catch (_) {
-          return null;
-        }
-      });
+  Future<CursorPage<MembershipInfo>> listMemberships({
+    String? q,
+    MembershipStatus? status,
+    String? cursor,
+    int limit = 20,
+  }) async {
+    final data = await apiClient.getJson(
+      '/api/v1/memberships',
+      queryParameters: {
+        'q': ?q,
+        if (status != null) 'status': status.wire,
+        'cursor': ?cursor,
+        'limit': limit,
+      },
+    );
+    return CursorPage.fromJson(data, MembershipInfo.fromJson);
+  }
 
   @override
-  Future<void> createPost({
-    required AppUser author,
+  Future<MembershipInfo> recordMembershipPayment({
+    required String personId,
+    int? amountBdt,
+    PaymentMethod paymentMethod = PaymentMethod.cash,
+    String reference = '',
+    DateTime? paidUntil,
+  }) async {
+    final data = await apiClient.postJson(
+      '/api/v1/memberships',
+      body: {
+        'personId': personId,
+        'amountBdt': ?amountBdt,
+        'paymentMethod': paymentMethod.wire,
+        if (reference.trim().isNotEmpty) 'reference': reference.trim(),
+        if (paidUntil != null) 'paidUntil': _formatDateOnly(paidUntil),
+      },
+    );
+    return MembershipInfo.fromJson(_unwrap(data, 'membership'));
+  }
+
+  @override
+  Future<MembershipInfo> updateMembership(
+    String membershipId, {
+    MembershipStatus? status,
+    DateTime? paidUntil,
+  }) async {
+    final data = await apiClient.patchJson(
+      '/api/v1/memberships/$membershipId',
+      body: {
+        if (status != null) 'status': status.wire,
+        if (paidUntil != null) 'paidUntil': _formatDateOnly(paidUntil),
+      },
+    );
+    return MembershipInfo.fromJson(_unwrap(data, 'membership'));
+  }
+
+  // ==================== FEED, COMMENTS & REPORTS ====================
+
+  @override
+  Future<CursorPage<PostItem>> listPosts({
+    String filter = 'all',
+    String? cursor,
+    int limit = 20,
+  }) async {
+    final data = await apiClient.getJson(
+      '/api/v1/posts',
+      queryParameters: {
+        'filter': filter,
+        'cursor': ?cursor,
+        'limit': limit,
+      },
+    );
+    return CursorPage.fromJson(data, PostItem.fromJson);
+  }
+
+  @override
+  Future<CursorPage<PostItem>> listMyPosts({
+    String? cursor,
+    int limit = 20,
+  }) async {
+    final data = await apiClient.getJson(
+      '/api/v1/posts/mine',
+      queryParameters: {'cursor': ?cursor, 'limit': limit},
+    );
+    return CursorPage.fromJson(data, PostItem.fromJson);
+  }
+
+  @override
+  Future<CursorPage<PostItem>> listPendingPosts({
+    String? cursor,
+    int limit = 20,
+  }) async {
+    final data = await apiClient.getJson(
+      '/api/v1/posts/pending',
+      queryParameters: {'cursor': ?cursor, 'limit': limit},
+    );
+    return CursorPage.fromJson(data, PostItem.fromJson);
+  }
+
+  @override
+  Future<PostItem> getPost(String postId) async {
+    final data = await apiClient.getJson('/api/v1/posts/$postId');
+    return PostItem.fromJson(_unwrap(data, 'post'));
+  }
+
+  @override
+  Future<PostItem> createPost({
     required String text,
-    required bool asSociety,
+    bool asSociety = false,
     String? linkUrl,
     String? imageUrl,
   }) async {
-    await _request(
-      'POST',
-      '/api/posts',
-      authenticated: true,
+    final data = await apiClient.postJson(
+      '/api/v1/posts',
       body: {
         'text': text.trim(),
         'asSociety': asSociety,
-        'linkUrl': linkUrl,
-        'imageUrl': imageUrl,
+        if (linkUrl != null && linkUrl.trim().isNotEmpty)
+          'linkUrl': linkUrl.trim(),
+        if (imageUrl != null && imageUrl.trim().isNotEmpty)
+          'imageUrl': imageUrl.trim(),
       },
     );
-    _notifyDataChanged();
+    return PostItem.fromJson(_unwrap(data, 'post'));
   }
 
   @override
-  Future<void> updatePostStatus(
-    String postId,
-    PostStatus status, {
+  Future<PostItem> updatePost(
+    String postId, {
+    String? text,
+    bool? asSociety,
+    String? linkUrl,
+    String? imageUrl,
+    PostStatus? status,
     String? rejectReason,
     bool? pinned,
   }) async {
-    final statusStr = switch (status) {
-      PostStatus.live => 'live',
-      PostStatus.rejected => 'rejected',
-      PostStatus.needsEdit => 'needs_edit',
-      PostStatus.pending => 'pending',
-    };
-    await _request(
-      'PATCH',
-      '/api/posts/$postId',
-      authenticated: true,
+    final data = await apiClient.patchJson(
+      '/api/v1/posts/$postId',
       body: {
-        'status': statusStr,
+        if (text != null) 'text': text.trim(),
+        'asSociety': ?asSociety,
+        'linkUrl': ?linkUrl,
+        'imageUrl': ?imageUrl,
+        if (status != null) 'status': status.wire,
         'rejectReason': ?rejectReason,
         'pinned': ?pinned,
       },
     );
-    _notifyDataChanged();
+    return PostItem.fromJson(_unwrap(data, 'post'));
   }
 
   @override
   Future<void> deletePost(String postId) async {
-    await _request('DELETE', '/api/posts/$postId', authenticated: true);
-    _notifyDataChanged();
+    await apiClient.deleteJson('/api/v1/posts/$postId');
   }
 
   @override
-  Stream<ReactionType?> watchMyReaction(String postId, String uid) async* {
-    yield _myReactionsCache[postId];
-    await for (final _ in _refreshTick.stream) {
-      yield _myReactionsCache[postId];
-    }
-  }
-
-  @override
-  Future<void> toggleReaction(
-    String postId,
-    String uid,
-    ReactionType type,
-  ) async {
-    final data = await _request(
-      'PUT',
-      '/api/posts/$postId/reactions',
-      authenticated: true,
-      body: {'type': type.name},
+  Future<PostItem> toggleReaction(String postId, ReactionType? type) async {
+    final data = await apiClient.putJson(
+      '/api/v1/posts/$postId/reactions',
+      body: {'type': type?.wire},
     );
-    if (data['post'] is Map<String, dynamic>) {
-      _parsePost(data['post'] as Map<String, dynamic>);
-    }
-    _notifyDataChanged();
+    return PostItem.fromJson(_unwrap(data, 'post'));
   }
 
   @override
-  Stream<List<CommentItem>> watchComments(String postId) => _liveQuery(() async {
-        final data = await _request(
-          'GET',
-          '/api/posts/$postId/comments',
-          authenticated: true,
-        );
-        return (data['comments'] as List? ?? const [])
-            .map((e) {
-              final m = e as Map<String, dynamic>;
-              return CommentItem.fromMap((m['id'] ?? '') as String, m);
-            })
-            .toList();
-      });
+  Future<CursorPage<CommentItem>> listComments(
+    String postId, {
+    String? cursor,
+    int limit = 50,
+  }) async {
+    final data = await apiClient.getJson(
+      '/api/v1/posts/$postId/comments',
+      queryParameters: {'cursor': ?cursor, 'limit': limit},
+    );
+    return CursorPage.fromJson(data, CommentItem.fromJson);
+  }
 
   @override
-  Future<void> addComment({
-    required String postId,
-    required AppUser author,
+  Future<CommentItem> addComment(
+    String postId, {
     required String text,
     String? parentId,
   }) async {
-    await _request(
-      'POST',
-      '/api/posts/$postId/comments',
-      authenticated: true,
-      body: {'text': text.trim(), 'parentId': parentId},
+    final data = await apiClient.postJson(
+      '/api/v1/posts/$postId/comments',
+      body: {
+        'text': text.trim(),
+        'parentId': ?parentId,
+      },
     );
-    _notifyDataChanged();
+    return CommentItem.fromJson(_unwrap(data, 'comment'));
   }
 
   @override
   Future<void> deleteComment(String postId, String commentId) async {
-    await _request(
-      'DELETE',
-      '/api/posts/$postId/comments/$commentId',
-      authenticated: true,
-    );
-    _notifyDataChanged();
-  }
-
-  // ==================== CONNECTIONS ====================
-
-  @override
-  Stream<List<ConnectionRecord>> watchMyConnections(String uid) =>
-      _liveQuery(() async {
-        final data =
-            await _request('GET', '/api/connections', authenticated: true);
-        return (data['connections'] as List? ?? const [])
-            .map((e) {
-              final m = e as Map<String, dynamic>;
-              return ConnectionRecord.fromMap((m['id'] ?? '') as String, m);
-            })
-            .toList();
-      });
-
-  @override
-  Future<void> sendConnectionRequest(String fromUid, String toUid) async {
-    await _request(
-      'POST',
-      '/api/connections',
-      authenticated: true,
-      body: {'toUid': toUid},
-    );
-    _notifyDataChanged();
+    await apiClient.deleteJson('/api/v1/posts/$postId/comments/$commentId');
   }
 
   @override
-  Future<void> acceptConnectionRequest(String pairId) async {
-    await _request(
-      'PATCH',
-      '/api/connections/$pairId/accept',
-      authenticated: true,
+  Future<ReportItem> submitReport({
+    required ReportTargetType targetType,
+    required String targetId,
+    required String reason,
+  }) async {
+    final data = await apiClient.postJson(
+      '/api/v1/reports',
+      body: {
+        'targetType': targetType.wire,
+        'targetId': targetId,
+        'reason': reason.trim(),
+      },
     );
-    _notifyDataChanged();
+    return ReportItem.fromJson(_unwrap(data, 'report'));
+  }
+
+  @override
+  Future<CursorPage<ReportItem>> listReports({
+    ReportStatus? status,
+    String? cursor,
+    int limit = 20,
+  }) async {
+    final data = await apiClient.getJson(
+      '/api/v1/reports',
+      queryParameters: {
+        if (status != null) 'status': status.wire,
+        'cursor': ?cursor,
+        'limit': limit,
+      },
+    );
+    return CursorPage.fromJson(data, ReportItem.fromJson);
+  }
+
+  @override
+  Future<ReportItem> resolveReport(
+    String reportId, {
+    required ReportStatus status,
+  }) async {
+    final data = await apiClient.patchJson(
+      '/api/v1/reports/$reportId',
+      body: {'status': status.wire},
+    );
+    return ReportItem.fromJson(_unwrap(data, 'report'));
+  }
+
+  // ==================== CONNECTIONS & NOTIFICATIONS ====================
+
+  @override
+  Future<List<ConnectionItem>> listConnections() async {
+    final data = await apiClient.getJson('/api/v1/connections');
+    return _unwrapList(data, const ['items', 'connections', 'data'])
+        .map((e) => ConnectionItem.fromJson(_asMap(e)))
+        .toList();
+  }
+
+  @override
+  Future<ConnectionItem> sendConnectionRequest(String toPersonId) async {
+    final data = await apiClient.postJson(
+      '/api/v1/connections',
+      body: {'toPersonId': toPersonId},
+    );
+    return ConnectionItem.fromJson(_unwrap(data, 'connection'));
+  }
+
+  @override
+  Future<ConnectionItem> acceptConnection(String pairId) async {
+    final data = await apiClient.patchJson(
+      '/api/v1/connections/$pairId/accept',
+    );
+    return ConnectionItem.fromJson(_unwrap(data, 'connection'));
   }
 
   @override
   Future<void> removeConnection(String pairId) async {
-    await _request('DELETE', '/api/connections/$pairId', authenticated: true);
-    _notifyDataChanged();
-  }
-
-  // ==================== COMMITTEE ====================
-
-  @override
-  Stream<List<CommitteeMember>> watchCommittee() => _liveQuery(() async {
-        final data =
-            await _request('GET', '/api/committee', authenticated: true);
-        return (data['committee'] as List? ?? const [])
-            .map((e) {
-              final m = e as Map<String, dynamic>;
-              return CommitteeMember.fromMap((m['id'] ?? '') as String, m);
-            })
-            .toList();
-      });
-
-  @override
-  Future<void> saveCommitteeMember(CommitteeMember member) async {
-    final isUuid = RegExp(
-      r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
-    ).hasMatch(member.id);
-    if (isUuid) {
-      await _request(
-        'PUT',
-        '/api/committee/${member.id}',
-        authenticated: true,
-        body: member.toMap(),
-      );
-    } else {
-      await _request(
-        'POST',
-        '/api/committee',
-        authenticated: true,
-        body: member.toMap(),
-      );
-    }
-    _notifyDataChanged();
+    await apiClient.deleteJson('/api/v1/connections/$pairId');
   }
 
   @override
-  Future<void> deleteCommitteeMember(String id) async {
-    await _request('DELETE', '/api/committee/$id', authenticated: true);
-    _notifyDataChanged();
-  }
-
-  // ==================== EVENTS ====================
-
-  @override
-  Stream<List<EventItem>> watchEvents() => _liveQuery(() async {
-        final data = await _request('GET', '/api/events', authenticated: true);
-        return (data['events'] as List? ?? const [])
-            .map((e) {
-              final m = e as Map<String, dynamic>;
-              return EventItem.fromMap((m['id'] ?? '') as String, m);
-            })
-            .toList();
-      });
-
-  @override
-  Future<void> createEvent(EventItem event) async {
-    await _request(
-      'POST',
-      '/api/events',
-      authenticated: true,
-      body: {
-        'title': event.title,
-        'startAt': event.startAt.toIso8601String(),
-        'venue': event.venue,
-        'organizer': event.organizer,
-        'description': event.description,
-        'coverUrl': event.coverUrl,
-        'registerUrl': event.registerUrl,
-      },
+  Future<NotificationsPage> listNotifications({
+    String? cursor,
+    int limit = 20,
+  }) async {
+    final data = await apiClient.getJson(
+      '/api/v1/notifications',
+      queryParameters: {'cursor': ?cursor, 'limit': limit},
     );
-    _notifyDataChanged();
+    return NotificationsPage.fromJson(data);
+  }
+
+  @override
+  Future<void> markNotificationRead(String id) async {
+    await apiClient.patchJson('/api/v1/notifications/$id/read');
+  }
+
+  @override
+  Future<void> markAllNotificationsRead() async {
+    await apiClient.postJson('/api/v1/notifications/read-all');
+  }
+
+  // ==================== EVENTS, CALENDAR & ACHIEVEMENTS ====================
+
+  @override
+  Future<CursorPage<EventItem>> listEvents({
+    String? cursor,
+    int limit = 20,
+  }) async {
+    final data = await apiClient.getJson(
+      '/api/v1/events',
+      queryParameters: {'cursor': ?cursor, 'limit': limit},
+    );
+    return CursorPage.fromJson(data, EventItem.fromJson);
+  }
+
+  @override
+  Future<EventItem> getEvent(String id) async {
+    final data = await apiClient.getJson('/api/v1/events/$id');
+    return EventItem.fromJson(_unwrap(data, 'event'));
+  }
+
+  @override
+  Future<EventItem> createEvent(Map<String, dynamic> payload) async {
+    final data = await apiClient.postJson('/api/v1/events', body: payload);
+    return EventItem.fromJson(_unwrap(data, 'event'));
+  }
+
+  @override
+  Future<EventItem> updateEvent(
+    String id,
+    Map<String, dynamic> payload,
+  ) async {
+    final data = await apiClient.patchJson('/api/v1/events/$id', body: payload);
+    return EventItem.fromJson(_unwrap(data, 'event'));
   }
 
   @override
   Future<void> deleteEvent(String id) async {
-    await _request('DELETE', '/api/events/$id', authenticated: true);
-    _notifyDataChanged();
+    await apiClient.deleteJson('/api/v1/events/$id');
   }
 
-  // ==================== ACADEMIC CALENDAR ====================
+  @override
+  Future<List<CalendarEntry>> listCalendar() async {
+    final data = await apiClient.getJson('/api/v1/calendar');
+    return _unwrapList(data, const ['items', 'entries'])
+        .map((e) => CalendarEntry.fromJson(_asMap(e)))
+        .toList();
+  }
 
   @override
-  Stream<List<CalendarEntry>> watchCalendar() => _liveQuery(() async {
-        final data =
-            await _request('GET', '/api/calendar', authenticated: true);
-        return (data['entries'] as List? ?? const [])
-            .map((e) {
-              final m = e as Map<String, dynamic>;
-              return CalendarEntry.fromMap((m['id'] ?? '') as String, m);
-            })
-            .toList();
-      });
+  Future<CalendarEntry> createCalendarEntry(
+    Map<String, dynamic> payload,
+  ) async {
+    final data = await apiClient.postJson('/api/v1/calendar', body: payload);
+    return CalendarEntry.fromJson(_unwrap(data, 'entry'));
+  }
 
   @override
-  Future<void> createCalendarEntry(CalendarEntry entry) async {
-    await _request(
-      'POST',
-      '/api/calendar',
-      authenticated: true,
-      body: {
-        'date': entry.date.toIso8601String(),
-        'title': entry.title,
-        'category': entry.category.name,
-        'sourceUrl': entry.sourceUrl,
-      },
+  Future<CalendarEntry> updateCalendarEntry(
+    String id,
+    Map<String, dynamic> payload,
+  ) async {
+    final data = await apiClient.patchJson(
+      '/api/v1/calendar/$id',
+      body: payload,
     );
-    _notifyDataChanged();
+    return CalendarEntry.fromJson(_unwrap(data, 'entry'));
   }
 
   @override
   Future<void> deleteCalendarEntry(String id) async {
-    await _request('DELETE', '/api/calendar/$id', authenticated: true);
-    _notifyDataChanged();
+    await apiClient.deleteJson('/api/v1/calendar/$id');
   }
 
-  // ==================== ACHIEVEMENTS ====================
-
   @override
-  Stream<List<AchievementItem>> watchLiveAchievements() => _liveQuery(() async {
-        final data =
-            await _request('GET', '/api/achievements', authenticated: true);
-        return (data['achievements'] as List? ?? const [])
-            .map((e) {
-              final m = e as Map<String, dynamic>;
-              return AchievementItem.fromMap((m['id'] ?? '') as String, m);
-            })
-            .toList();
-      });
-
-  @override
-  Stream<List<AchievementItem>> watchPendingAchievements() =>
-      _liveQuery(() async {
-        final data = await _request(
-          'GET',
-          '/api/achievements/pending',
-          authenticated: true,
-        );
-        return (data['achievements'] as List? ?? const [])
-            .map((e) {
-              final m = e as Map<String, dynamic>;
-              return AchievementItem.fromMap((m['id'] ?? '') as String, m);
-            })
-            .toList();
-      });
-
-  @override
-  Future<void> submitAchievement(AchievementItem item) async {
-    await _request(
-      'POST',
-      '/api/achievements',
-      authenticated: true,
-      body: {
-        'title': item.title,
-        'people': item.people,
-        'category': item.category.name,
-        'date': item.date.toIso8601String(),
-        'description': item.description,
-        'imageUrl': item.imageUrl,
+  Future<CursorPage<AchievementItem>> listAchievements({
+    AchievementCategory? category,
+    String? cursor,
+    int limit = 20,
+  }) async {
+    final data = await apiClient.getJson(
+      '/api/v1/achievements',
+      queryParameters: {
+        if (category != null) 'category': category.wire,
+        'cursor': ?cursor,
+        'limit': limit,
       },
     );
-    _notifyDataChanged();
+    return CursorPage.fromJson(data, AchievementItem.fromJson);
   }
 
   @override
-  Future<void> updateAchievementStatus(
-    String id,
-    PostStatus status, {
+  Future<CursorPage<AchievementItem>> listPendingAchievements({
+    String? cursor,
+    int limit = 20,
+  }) async {
+    final data = await apiClient.getJson(
+      '/api/v1/achievements/pending',
+      queryParameters: {'cursor': ?cursor, 'limit': limit},
+    );
+    return CursorPage.fromJson(data, AchievementItem.fromJson);
+  }
+
+  @override
+  Future<AchievementItem> createAchievement(
+    Map<String, dynamic> payload,
+  ) async {
+    final data = await apiClient.postJson(
+      '/api/v1/achievements',
+      body: payload,
+    );
+    return AchievementItem.fromJson(_unwrap(data, 'achievement'));
+  }
+
+  @override
+  Future<AchievementItem> updateAchievement(
+    String id, {
+    PostStatus? status,
     bool? featured,
   }) async {
-    final statusStr = switch (status) {
-      PostStatus.live => 'live',
-      PostStatus.rejected => 'rejected',
-      PostStatus.needsEdit => 'needs_edit',
-      PostStatus.pending => 'pending',
-    };
-    await _request(
-      'PATCH',
-      '/api/achievements/$id',
-      authenticated: true,
+    final data = await apiClient.patchJson(
+      '/api/v1/achievements/$id',
       body: {
-        'status': statusStr,
+        if (status != null) 'status': status.wire,
         'featured': ?featured,
       },
     );
-    _notifyDataChanged();
+    return AchievementItem.fromJson(_unwrap(data, 'achievement'));
   }
 
-  // ==================== ANONYMOUS COMPLAINTS ====================
+  @override
+  Future<void> deleteAchievement(String id) async {
+    await apiClient.deleteJson('/api/v1/achievements/$id');
+  }
+
+  // ==================== ANONYMOUS CONCERNS (OVIJOG) ====================
 
   @override
-  Future<String> submitAnonymousComplaint({
-    required ComplaintRoute route,
+  Future<ConcernItem> submitConcern({
+    required ConcernRoute route,
     required String category,
     required String text,
   }) async {
-    final data = await _request(
-      'POST',
-      '/api/complaints',
-      authenticated: true,
-      body: {'route': route.name, 'category': category, 'text': text.trim()},
-    );
-    return data['trackingCode'] as String;
-  }
-
-  @override
-  Future<ComplaintItem?> trackComplaint(String trackingCode) async {
-    final code = trackingCode.trim().toUpperCase();
-    if (code.isEmpty) return null;
-    try {
-      final data = await _request(
-        'GET',
-        '/api/complaints/track/$code',
-        authenticated: true,
-      );
-      final m = data['complaint'] as Map<String, dynamic>;
-      return ComplaintItem.fromMap((m['trackingCode'] ?? code) as String, m);
-    } catch (_) {
-      return null;
-    }
-  }
-
-  @override
-  Stream<List<ComplaintItem>> watchComplaintsForHandler(AppUser handler) =>
-      _liveQuery(() async {
-        final data =
-            await _request('GET', '/api/complaints', authenticated: true);
-        return (data['complaints'] as List? ?? const [])
-            .map((e) {
-              final m = e as Map<String, dynamic>;
-              return ComplaintItem.fromMap(
-                (m['trackingCode'] ?? '') as String,
-                m,
-              );
-            })
-            .toList();
-      });
-
-  @override
-  Future<void> updateComplaint({
-    required String trackingCode,
-    required ComplaintStatus status,
-    ComplaintRoute? route,
-    required String response,
-  }) async {
-    final statusStr = switch (status) {
-      ComplaintStatus.submitted => 'submitted',
-      ComplaintStatus.underReview => 'under_review',
-      ComplaintStatus.escalated => 'escalated',
-      ComplaintStatus.resolved => 'resolved',
-      ComplaintStatus.dismissed => 'dismissed',
-      ComplaintStatus.forwarded => 'forwarded',
-    };
-    await _request(
-      'PATCH',
-      '/api/complaints/${trackingCode.trim().toUpperCase()}',
-      authenticated: true,
+    final data = await apiClient.postJson(
+      '/api/v1/concerns',
       body: {
-        'status': statusStr,
-        'route': ?route?.name,
-        'response': response.trim(),
+        'route': route.wire,
+        'category': category.trim(),
+        'text': text.trim(),
       },
     );
-    _notifyDataChanged();
+    return ConcernItem.fromJson(_unwrap(data, 'concern'));
   }
 
-  // ==================== REPORTS & ADMIN ====================
+  @override
+  Future<ConcernItem> trackConcern(String code) async {
+    final encoded = Uri.encodeComponent(code.trim().toUpperCase());
+    final data = await apiClient.getJson('/api/v1/concerns/track/$encoded');
+    return ConcernItem.fromJson(_unwrap(data, 'concern'));
+  }
 
   @override
-  Stream<List<ReportItem>> watchReports() => _liveQuery(() async {
-        final data = await _request('GET', '/api/reports', authenticated: true);
-        return (data['reports'] as List? ?? const [])
-            .map((e) {
-              final m = e as Map<String, dynamic>;
-              return ReportItem.fromMap((m['id'] ?? '') as String, m);
-            })
-            .toList();
-      });
-
-  @override
-  Future<void> submitReport({
-    required String targetPath,
-    required String targetPreview,
-    required String reason,
+  Future<CursorPage<ConcernItem>> listConcerns({
+    ConcernStatus? status,
+    ConcernRoute? route,
+    String? cursor,
+    int limit = 20,
   }) async {
-    await _request(
-      'POST',
-      '/api/reports',
-      authenticated: true,
-      body: {
-        'targetPath': targetPath,
-        'targetPreview': targetPreview,
-        'reason': reason,
+    final data = await apiClient.getJson(
+      '/api/v1/concerns',
+      queryParameters: {
+        if (status != null) 'status': status.wire,
+        if (route != null) 'route': route.wire,
+        'cursor': ?cursor,
+        'limit': limit,
       },
     );
-    _notifyDataChanged();
+    return CursorPage.fromJson(data, ConcernItem.fromJson);
   }
 
   @override
-  Future<void> dismissReport(String reportId) async {
-    await _request('DELETE', '/api/reports/$reportId', authenticated: true);
-    _notifyDataChanged();
-  }
-
-  @override
-  Future<void> approveAlumni(String uid, bool approved) async {
-    await _request(
-      'PATCH',
-      '/api/admin/users/$uid/approve',
-      authenticated: true,
-      body: {'approved': approved},
+  Future<ConcernItem> updateConcern(
+    String id, {
+    ConcernStatus? status,
+    ConcernRoute? route,
+    String? replyMessage,
+  }) async {
+    final data = await apiClient.patchJson(
+      '/api/v1/concerns/$id',
+      body: {
+        if (status != null) 'status': status.wire,
+        if (route != null) 'route': route.wire,
+        if (replyMessage != null && replyMessage.trim().isNotEmpty)
+          'replyMessage': replyMessage.trim(),
+      },
     );
-    _notifyDataChanged();
-  }
-
-  @override
-  Future<void> toggleMembership(String uid, bool isMember) async {
-    await _request(
-      'PATCH',
-      '/api/admin/users/$uid/membership',
-      authenticated: true,
-      body: {'isMember': isMember},
-    );
-    _notifyDataChanged();
-  }
-
-  @override
-  Future<void> updateUserRole(String uid, UserRole role) async {
-    await _request(
-      'PATCH',
-      '/api/admin/users/$uid/role',
-      authenticated: true,
-      body: {'role': role.name},
-    );
-    _notifyDataChanged();
-  }
-
-  @override
-  Future<void> seedInitialData() async {
-    // Seeding is managed server-side on PostgreSQL.
+    return ConcernItem.fromJson(_unwrap(data, 'concern'));
   }
 }

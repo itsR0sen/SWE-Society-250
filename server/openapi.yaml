@@ -1,0 +1,4116 @@
+openapi: 3.0.3
+info:
+  title: SUST SWE Society App API
+  version: 3.0.0
+  description: >
+    Contract-first REST API specification (/api/v1) for the SUST SWE Society App v3.
+    Covers Platform & Settings, Unified Auth & Onboarding, Persons & Directory,
+    Committee Lifecycle & Atomic GS Handover, Memberships & Payments, Feed & Moderation,
+    Connections, Notifications, Events, Academic Calendar, Achievements, and Anonymous Concerns (Ovijog).
+
+servers:
+  - url: /api/v1
+    description: API v1 base path
+
+tags:
+  - name: Platform
+  - name: Auth
+  - name: Directory
+  - name: Persons
+  - name: Committee
+  - name: Memberships
+  - name: Feed
+  - name: Reports
+  - name: Connections
+  - name: Notifications
+  - name: Events
+  - name: Calendar
+  - name: Achievements
+  - name: Concerns
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: 15-minute HS256 Access JWT
+    stepUpAuth:
+      type: apiKey
+      in: header
+      name: X-Step-Up
+      description: 5-minute HS256 Step-Up JWT obtained from POST /auth/step-up
+
+  parameters:
+    CursorParam:
+      name: cursor
+      in: query
+      required: false
+      schema:
+        type: string
+      description: Opaque base64url keyset pagination cursor
+    LimitParam:
+      name: limit
+      in: query
+      required: false
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 50
+        default: 20
+      description: Maximum items per page (1..50, default 20)
+
+  schemas:
+    PersonKind:
+      type: string
+      enum: [student, faculty, alumni]
+
+    UserStatus:
+      type: string
+      enum: [unverified, pending_approval, active, suspended]
+
+    PersonRole:
+      type: string
+      enum: [admin, moderator, advisor]
+
+    TermStatus:
+      type: string
+      enum: [draft, active, archived]
+
+    MembershipStatus:
+      type: string
+      enum: [active, expired, revoked]
+
+    PaymentMethod:
+      type: string
+      enum: [cash, bkash, nagad, bank, other]
+
+    PostStatus:
+      type: string
+      enum: [pending, live, rejected, needs_edit]
+
+    ReactionType:
+      type: string
+      enum: [like, celebrate, insightful]
+
+    ReportTargetType:
+      type: string
+      enum: [post, comment, person]
+
+    ReportStatus:
+      type: string
+      enum: [open, resolved, dismissed]
+
+    ConnectionStatus:
+      type: string
+      enum: [pending, accepted]
+
+    CalendarCategory:
+      type: string
+      enum: [exam, holiday, deadline, society]
+
+    AchievementCategory:
+      type: string
+      enum: [contest, research, job, hackathon, scholarship]
+
+    ConcernRoute:
+      type: string
+      enum: [society, advisor]
+
+    ConcernStatus:
+      type: string
+      enum: [submitted, under_review, escalated, resolved, dismissed, forwarded]
+
+    ErrorResponse:
+      type: object
+      additionalProperties: false
+      required: [code, message]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        details:
+          nullable: true
+          oneOf:
+            - type: object
+              additionalProperties: true
+            - type: array
+              items:
+                type: object
+                additionalProperties: true
+
+    HealthResponse:
+      type: object
+      additionalProperties: false
+      required: [status, timestamp]
+      properties:
+        status:
+          type: string
+          enum: [ok]
+        timestamp:
+          type: string
+          format: date-time
+
+    ReadyResponse:
+      type: object
+      additionalProperties: false
+      required: [status, database, timestamp]
+      properties:
+        status:
+          type: string
+          enum: [ready]
+        database:
+          type: string
+          enum: [ok]
+        timestamp:
+          type: string
+          format: date-time
+
+    PublicSettings:
+      type: object
+      additionalProperties: false
+      required:
+        - studentEmailDomain
+        - studentDeptCode
+        - minSessionYear
+        - rollMin
+        - rollMax
+        - facultyEmailDomain
+        - facultyDeptCodes
+        - membershipFeeBdt
+        - concernOverdueDays
+        - updatedAt
+      properties:
+        studentEmailDomain:
+          type: string
+        studentDeptCode:
+          type: string
+        minSessionYear:
+          type: integer
+        rollMin:
+          type: integer
+        rollMax:
+          type: integer
+        facultyEmailDomain:
+          type: string
+        facultyDeptCodes:
+          type: array
+          items:
+            type: string
+        membershipFeeBdt:
+          type: integer
+        concernOverdueDays:
+          type: integer
+        updatedAt:
+          type: string
+          format: date-time
+
+    IdentitySettingsInput:
+      type: object
+      additionalProperties: false
+      properties:
+        studentEmailDomain:
+          type: string
+          minLength: 3
+          maxLength: 100
+        studentDeptCode:
+          type: string
+          pattern: '^\d{3}$'
+        minSessionYear:
+          type: integer
+          minimum: 2000
+          maximum: 2100
+        rollMin:
+          type: integer
+          minimum: 1
+          maximum: 999
+        rollMax:
+          type: integer
+          minimum: 1
+          maximum: 999
+        facultyEmailDomain:
+          type: string
+          minLength: 3
+          maxLength: 100
+        facultyDeptCodes:
+          type: array
+          minItems: 1
+          maxItems: 20
+          items:
+            type: string
+            pattern: '^[a-z]{2,10}$'
+        membershipFeeBdt:
+          type: integer
+          minimum: 1
+        concernOverdueDays:
+          type: integer
+          minimum: 1
+
+    DerivedIdentity:
+      type: object
+      additionalProperties: false
+      properties:
+        regNo:
+          type: string
+          nullable: true
+        session:
+          type: string
+          nullable: true
+        deptCode:
+          type: string
+          nullable: true
+
+    SocialLinks:
+      type: object
+      additionalProperties: false
+      properties:
+        github:
+          type: string
+          format: uri
+        linkedin:
+          type: string
+          format: uri
+        website:
+          type: string
+          format: uri
+        codeforces:
+          type: string
+          format: uri
+
+    SessionUser:
+      type: object
+      additionalProperties: false
+      required:
+        - userId
+        - personId
+        - email
+        - kind
+        - status
+        - emailVerified
+        - onboardingComplete
+        - roles
+        - isPrimaryAdmin
+        - isCommitteeMember
+        - isPaidMember
+        - memberCode
+        - fullName
+        - regNo
+        - session
+        - deptCode
+        - designation
+        - company
+        - jobRole
+        - location
+        - domain
+        - openToMentor
+        - bio
+        - skills
+        - links
+        - photoUrl
+        - createdAt
+      properties:
+        userId:
+          type: string
+          format: uuid
+        personId:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        kind:
+          $ref: '#/components/schemas/PersonKind'
+        status:
+          $ref: '#/components/schemas/UserStatus'
+        emailVerified:
+          type: boolean
+        onboardingComplete:
+          type: boolean
+        roles:
+          type: array
+          items:
+            $ref: '#/components/schemas/PersonRole'
+        isPrimaryAdmin:
+          type: boolean
+        isCommitteeMember:
+          type: boolean
+        isPaidMember:
+          type: boolean
+        memberCode:
+          type: string
+          nullable: true
+        fullName:
+          type: string
+        regNo:
+          type: string
+          nullable: true
+        session:
+          type: string
+          nullable: true
+        deptCode:
+          type: string
+          nullable: true
+        designation:
+          type: string
+        company:
+          type: string
+        jobRole:
+          type: string
+        location:
+          type: string
+        domain:
+          type: string
+        openToMentor:
+          type: boolean
+        bio:
+          type: string
+        skills:
+          type: array
+          items:
+            type: string
+        links:
+          $ref: '#/components/schemas/SocialLinks'
+        photoUrl:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+
+    AuthTokensResponse:
+      type: object
+      additionalProperties: false
+      required: [accessToken, refreshToken, expiresInSec, user]
+      properties:
+        accessToken:
+          type: string
+        refreshToken:
+          type: string
+        expiresInSec:
+          type: integer
+        user:
+          $ref: '#/components/schemas/SessionUser'
+
+    IdentifyRequest:
+      type: object
+      additionalProperties: false
+      required: [email]
+      properties:
+        email:
+          type: string
+          minLength: 3
+          maxLength: 254
+
+    IdentifyResponse:
+      type: object
+      additionalProperties: false
+      required: [action, kind, email]
+      properties:
+        action:
+          type: string
+          enum: [login, signup, resend_otp]
+        kind:
+          $ref: '#/components/schemas/PersonKind'
+        email:
+          type: string
+          format: email
+        derived:
+          $ref: '#/components/schemas/DerivedIdentity'
+        cooldownSecRemaining:
+          type: integer
+          minimum: 0
+
+    SignupRequest:
+      type: object
+      additionalProperties: false
+      required: [email, password, fullName]
+      properties:
+        email:
+          type: string
+          minLength: 3
+          maxLength: 254
+        password:
+          type: string
+          minLength: 10
+          maxLength: 128
+        fullName:
+          type: string
+          minLength: 2
+          maxLength: 120
+
+    SignupResponse:
+      type: object
+      additionalProperties: false
+      required: [userId, personId, email, kind, status, emailVerified, message]
+      properties:
+        userId:
+          type: string
+          format: uuid
+        personId:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        kind:
+          $ref: '#/components/schemas/PersonKind'
+        status:
+          $ref: '#/components/schemas/UserStatus'
+        emailVerified:
+          type: boolean
+        message:
+          type: string
+
+    VerifyOtpRequest:
+      type: object
+      additionalProperties: false
+      required: [email, otp]
+      properties:
+        email:
+          type: string
+        otp:
+          type: string
+          pattern: '^\d{6}$'
+
+    ResendOtpRequest:
+      type: object
+      additionalProperties: false
+      required: [email, purpose]
+      properties:
+        email:
+          type: string
+        purpose:
+          type: string
+          enum: [signup_verify, password_reset]
+
+    ResendOtpResponse:
+      type: object
+      additionalProperties: false
+      required: [sent, cooldownSec]
+      properties:
+        sent:
+          type: boolean
+        cooldownSec:
+          type: integer
+
+    LoginRequest:
+      type: object
+      additionalProperties: false
+      required: [email, password]
+      properties:
+        email:
+          type: string
+        password:
+          type: string
+          minLength: 1
+          maxLength: 128
+
+    RefreshRequest:
+      type: object
+      additionalProperties: false
+      required: [refreshToken]
+      properties:
+        refreshToken:
+          type: string
+          minLength: 16
+
+    LogoutRequest:
+      type: object
+      additionalProperties: false
+      required: [refreshToken]
+      properties:
+        refreshToken:
+          type: string
+          minLength: 16
+
+    ForgotPasswordRequest:
+      type: object
+      additionalProperties: false
+      required: [email]
+      properties:
+        email:
+          type: string
+
+    ResetPasswordRequest:
+      type: object
+      additionalProperties: false
+      required: [email, otp, newPassword]
+      properties:
+        email:
+          type: string
+        otp:
+          type: string
+          pattern: '^\d{6}$'
+        newPassword:
+          type: string
+          minLength: 10
+          maxLength: 128
+
+    StepUpRequest:
+      type: object
+      additionalProperties: false
+      required: [password]
+      properties:
+        password:
+          type: string
+          minLength: 1
+          maxLength: 128
+
+    StepUpResponse:
+      type: object
+      additionalProperties: false
+      required: [stepUpToken, expiresInSec]
+      properties:
+        stepUpToken:
+          type: string
+        expiresInSec:
+          type: integer
+
+    ChangePasswordRequest:
+      type: object
+      additionalProperties: false
+      required: [currentPassword, newPassword]
+      properties:
+        currentPassword:
+          type: string
+          minLength: 1
+          maxLength: 128
+        newPassword:
+          type: string
+          minLength: 10
+          maxLength: 128
+
+    MessageResponse:
+      type: object
+      additionalProperties: false
+      required: [message]
+      properties:
+        message:
+          type: string
+
+    OnboardingRequest:
+      type: object
+      additionalProperties: false
+      required: [fullName]
+      properties:
+        fullName:
+          type: string
+          minLength: 2
+          maxLength: 120
+        designation:
+          type: string
+          maxLength: 120
+        regNo:
+          type: string
+          pattern: '^\d{10}$'
+        session:
+          type: string
+          maxLength: 20
+        company:
+          type: string
+          maxLength: 120
+        jobRole:
+          type: string
+          maxLength: 120
+        location:
+          type: string
+          maxLength: 120
+        domain:
+          type: string
+          maxLength: 120
+        openToMentor:
+          type: boolean
+        bio:
+          type: string
+          maxLength: 300
+        skills:
+          type: array
+          maxItems: 5
+          items:
+            type: string
+            minLength: 1
+            maxLength: 40
+        links:
+          $ref: '#/components/schemas/SocialLinks'
+        photoUrl:
+          type: string
+          maxLength: 500
+
+    UpdateProfileRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        fullName:
+          type: string
+          minLength: 2
+          maxLength: 120
+        designation:
+          type: string
+          maxLength: 120
+        company:
+          type: string
+          maxLength: 120
+        jobRole:
+          type: string
+          maxLength: 120
+        location:
+          type: string
+          maxLength: 120
+        domain:
+          type: string
+          maxLength: 120
+        openToMentor:
+          type: boolean
+        bio:
+          type: string
+          maxLength: 300
+        skills:
+          type: array
+          maxItems: 5
+          items:
+            type: string
+            minLength: 1
+            maxLength: 40
+        links:
+          $ref: '#/components/schemas/SocialLinks'
+        photoUrl:
+          type: string
+          maxLength: 500
+
+    PersonSummary:
+      type: object
+      required:
+        - id
+        - fullName
+        - kind
+        - regNo
+        - session
+        - deptCode
+        - designation
+        - company
+        - jobRole
+        - location
+        - domain
+        - openToMentor
+        - bio
+        - skills
+        - photoUrl
+        - isCommitteeMember
+        - isPaidMember
+        - memberCode
+        - roles
+      properties:
+        id:
+          type: string
+          format: uuid
+        fullName:
+          type: string
+        kind:
+          $ref: '#/components/schemas/PersonKind'
+        regNo:
+          type: string
+          nullable: true
+        session:
+          type: string
+          nullable: true
+        deptCode:
+          type: string
+          nullable: true
+        designation:
+          type: string
+        company:
+          type: string
+        jobRole:
+          type: string
+        location:
+          type: string
+        domain:
+          type: string
+        openToMentor:
+          type: boolean
+        bio:
+          type: string
+        skills:
+          type: array
+          items:
+            type: string
+        photoUrl:
+          type: string
+        isCommitteeMember:
+          type: boolean
+        isPaidMember:
+          type: boolean
+        memberCode:
+          type: string
+          nullable: true
+        roles:
+          type: array
+          items:
+            $ref: '#/components/schemas/PersonRole'
+
+    PersonDetail:
+      allOf:
+        - $ref: '#/components/schemas/PersonSummary'
+        - type: object
+          properties:
+            links:
+              $ref: '#/components/schemas/SocialLinks'
+            connectionStatus:
+              type: string
+              nullable: true
+              enum: [pending, accepted, null]
+            connectionPairId:
+              type: string
+              nullable: true
+
+    AdminPerson:
+      allOf:
+        - $ref: '#/components/schemas/PersonSummary'
+        - type: object
+          required: [hasAccount, userStatus, email, isPrimaryAdmin, createdAt]
+          properties:
+            email:
+              type: string
+              nullable: true
+            hasAccount:
+              type: boolean
+            userStatus:
+              type: string
+              nullable: true
+              enum: [unverified, pending_approval, active, suspended, null]
+            isPrimaryAdmin:
+              type: boolean
+            createdAt:
+              type: string
+              format: date-time
+
+    CreatePersonRequest:
+      type: object
+      additionalProperties: false
+      required: [fullName, kind]
+      properties:
+        fullName:
+          type: string
+          minLength: 2
+          maxLength: 120
+        kind:
+          $ref: '#/components/schemas/PersonKind'
+        email:
+          type: string
+          nullable: true
+        regNo:
+          type: string
+          nullable: true
+        session:
+          type: string
+          nullable: true
+        deptCode:
+          type: string
+          nullable: true
+        designation:
+          type: string
+        company:
+          type: string
+        jobRole:
+          type: string
+        location:
+          type: string
+        domain:
+          type: string
+        openToMentor:
+          type: boolean
+        bio:
+          type: string
+          maxLength: 300
+        skills:
+          type: array
+          maxItems: 5
+          items:
+            type: string
+
+    UpdatePersonRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        fullName:
+          type: string
+          minLength: 2
+          maxLength: 120
+        kind:
+          $ref: '#/components/schemas/PersonKind'
+        email:
+          type: string
+          nullable: true
+        regNo:
+          type: string
+          nullable: true
+        session:
+          type: string
+          nullable: true
+        deptCode:
+          type: string
+          nullable: true
+        designation:
+          type: string
+        company:
+          type: string
+        jobRole:
+          type: string
+        location:
+          type: string
+        domain:
+          type: string
+        openToMentor:
+          type: boolean
+        bio:
+          type: string
+          maxLength: 300
+        skills:
+          type: array
+          maxItems: 5
+          items:
+            type: string
+
+    ApproveAlumniRequest:
+      type: object
+      additionalProperties: false
+      required: [approved]
+      properties:
+        approved:
+          type: boolean
+
+    CsvImportResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - dryRun
+        - totalRows
+        - validRows
+        - errorCount
+        - createdCount
+        - skippedCount
+        - errors
+        - preview
+      properties:
+        dryRun:
+          type: boolean
+        totalRows:
+          type: integer
+        validRows:
+          type: integer
+        errorCount:
+          type: integer
+        createdCount:
+          type: integer
+        skippedCount:
+          type: integer
+        errors:
+          type: array
+          items:
+            type: object
+            required: [row, code, message]
+            properties:
+              row:
+                type: integer
+              code:
+                type: string
+              message:
+                type: string
+        preview:
+          type: array
+          items:
+            type: object
+            required: [row, fullName, kind, action]
+            properties:
+              row:
+                type: integer
+              fullName:
+                type: string
+              kind:
+                $ref: '#/components/schemas/PersonKind'
+              email:
+                type: string
+                nullable: true
+              regNo:
+                type: string
+                nullable: true
+              action:
+                type: string
+                enum: [create, skip]
+
+    RoleGrantRequest:
+      type: object
+      additionalProperties: false
+      required: [role]
+      properties:
+        role:
+          $ref: '#/components/schemas/PersonRole'
+
+    CommitteePosition:
+      type: object
+      additionalProperties: false
+      required: [id, slug, title, groupName, isGs, allowMultiple, sortOrder, defaultResponsibilities]
+      properties:
+        id:
+          type: string
+          format: uuid
+        slug:
+          type: string
+        title:
+          type: string
+        groupName:
+          type: string
+          enum: [Leadership, Secretaries]
+        isGs:
+          type: boolean
+        allowMultiple:
+          type: boolean
+        sortOrder:
+          type: integer
+        defaultResponsibilities:
+          type: array
+          items:
+            type: string
+
+    CommitteeMember:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - termId
+        - personId
+        - positionId
+        - positionSlug
+        - positionTitle
+        - groupName
+        - isGs
+        - roleTitleOverride
+        - responsibilities
+        - sortOrder
+        - personName
+        - personKind
+        - personSession
+        - personPhotoUrl
+      properties:
+        id:
+          type: string
+          format: uuid
+        termId:
+          type: string
+          format: uuid
+        personId:
+          type: string
+          format: uuid
+        positionId:
+          type: string
+          format: uuid
+        positionSlug:
+          type: string
+        positionTitle:
+          type: string
+        groupName:
+          type: string
+          enum: [Leadership, Secretaries]
+        isGs:
+          type: boolean
+        roleTitleOverride:
+          type: string
+          nullable: true
+        responsibilities:
+          type: array
+          items:
+            type: string
+        sortOrder:
+          type: integer
+        personName:
+          type: string
+        personKind:
+          $ref: '#/components/schemas/PersonKind'
+        personSession:
+          type: string
+          nullable: true
+        personPhotoUrl:
+          type: string
+
+    CommitteeTerm:
+      type: object
+      required: [id, name, session, status, startsAt, endsAt, activatedAt, archivedAt, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        session:
+          type: string
+        status:
+          $ref: '#/components/schemas/TermStatus'
+        startsAt:
+          type: string
+          format: date
+          nullable: true
+        endsAt:
+          type: string
+          format: date
+          nullable: true
+        activatedAt:
+          type: string
+          format: date-time
+          nullable: true
+        archivedAt:
+          type: string
+          format: date-time
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+
+    CommitteeTermWithMembers:
+      allOf:
+        - $ref: '#/components/schemas/CommitteeTerm'
+        - type: object
+          required: [members]
+          properties:
+            members:
+              type: array
+              items:
+                $ref: '#/components/schemas/CommitteeMember'
+
+    CreateCommitteeTermRequest:
+      type: object
+      additionalProperties: false
+      required: [name, session, status]
+      properties:
+        name:
+          type: string
+          minLength: 2
+          maxLength: 100
+        session:
+          type: string
+          minLength: 4
+          maxLength: 20
+        status:
+          type: string
+          enum: [draft, archived]
+        startsAt:
+          type: string
+          format: date
+          nullable: true
+        endsAt:
+          type: string
+          format: date
+          nullable: true
+
+    UpdateCommitteeTermRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 2
+          maxLength: 100
+        session:
+          type: string
+          minLength: 4
+          maxLength: 20
+        startsAt:
+          type: string
+          format: date
+          nullable: true
+        endsAt:
+          type: string
+          format: date
+          nullable: true
+
+    PutCommitteeMembersRequest:
+      type: object
+      additionalProperties: false
+      required: [members]
+      properties:
+        members:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [personId, positionId]
+            properties:
+              personId:
+                type: string
+                format: uuid
+              positionId:
+                type: string
+                format: uuid
+              roleTitleOverride:
+                type: string
+                nullable: true
+                maxLength: 100
+              responsibilities:
+                type: array
+                items:
+                  type: string
+              sortOrder:
+                type: integer
+                minimum: 1
+                maximum: 999
+
+    ActivateCommitteeTermRequest:
+      type: object
+      additionalProperties: false
+      required: [gsPersonId]
+      properties:
+        gsPersonId:
+          type: string
+          format: uuid
+        keepOutgoingAsAdmin:
+          type: boolean
+          default: false
+
+    ActivateCommitteeTermResponse:
+      type: object
+      additionalProperties: false
+      required: [term, transferId, primaryAdminPersonId, outgoingPersonId, keepOutgoingAsAdmin]
+      properties:
+        term:
+          $ref: '#/components/schemas/CommitteeTerm'
+        transferId:
+          type: string
+          format: uuid
+        primaryAdminPersonId:
+          type: string
+          format: uuid
+        outgoingPersonId:
+          type: string
+          format: uuid
+          nullable: true
+        keepOutgoingAsAdmin:
+          type: boolean
+
+    Membership:
+      type: object
+      additionalProperties: false
+      required: [id, personId, personName, personRegNo, personSession, memberCode, status, paidUntil, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        personId:
+          type: string
+          format: uuid
+        personName:
+          type: string
+        personRegNo:
+          type: string
+          nullable: true
+        personSession:
+          type: string
+          nullable: true
+        memberCode:
+          type: string
+        status:
+          $ref: '#/components/schemas/MembershipStatus'
+        paidUntil:
+          type: string
+          format: date
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    MembershipPayment:
+      type: object
+      additionalProperties: false
+      required: [id, membershipId, personId, amountBdt, paymentMethod, reference, paidAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        membershipId:
+          type: string
+          format: uuid
+        personId:
+          type: string
+          format: uuid
+        amountBdt:
+          type: integer
+        paymentMethod:
+          $ref: '#/components/schemas/PaymentMethod'
+        reference:
+          type: string
+        paidAt:
+          type: string
+          format: date-time
+
+    MyMembershipResponse:
+      type: object
+      additionalProperties: false
+      required: [isPaidMember, source, membership, payments]
+      properties:
+        isPaidMember:
+          type: boolean
+        source:
+          type: string
+          enum: [membership, committee, none]
+        membership:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/Membership'
+        payments:
+          type: array
+          items:
+            $ref: '#/components/schemas/MembershipPayment'
+
+    CreateMembershipRequest:
+      type: object
+      additionalProperties: false
+      required: [personId]
+      properties:
+        personId:
+          type: string
+          format: uuid
+        paidUntil:
+          type: string
+          format: date
+          nullable: true
+        amountBdt:
+          type: integer
+          minimum: 1
+        paymentMethod:
+          $ref: '#/components/schemas/PaymentMethod'
+          default: cash
+        reference:
+          type: string
+          maxLength: 120
+          default: ''
+
+    UpdateMembershipRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        status:
+          $ref: '#/components/schemas/MembershipStatus'
+        paidUntil:
+          type: string
+          format: date
+          nullable: true
+
+    PostItem:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - authorPersonId
+        - authorName
+        - authorPhotoUrl
+        - asSociety
+        - text
+        - linkUrl
+        - imageUrl
+        - status
+        - rejectReason
+        - pinned
+        - reactionCounts
+        - myReaction
+        - commentCount
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        authorPersonId:
+          type: string
+          format: uuid
+        authorName:
+          type: string
+        authorPhotoUrl:
+          type: string
+        asSociety:
+          type: boolean
+        text:
+          type: string
+        linkUrl:
+          type: string
+          nullable: true
+        imageUrl:
+          type: string
+          nullable: true
+        status:
+          $ref: '#/components/schemas/PostStatus'
+        rejectReason:
+          type: string
+          nullable: true
+        pinned:
+          type: boolean
+        reactionCounts:
+          type: object
+          required: [like, celebrate, insightful]
+          properties:
+            like:
+              type: integer
+            celebrate:
+              type: integer
+            insightful:
+              type: integer
+        myReaction:
+          nullable: true
+          type: string
+          enum: [like, celebrate, insightful, null]
+        commentCount:
+          type: integer
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    CreatePostRequest:
+      type: object
+      additionalProperties: false
+      required: [text]
+      properties:
+        text:
+          type: string
+          minLength: 1
+          maxLength: 4000
+        asSociety:
+          type: boolean
+          default: false
+        linkUrl:
+          type: string
+          nullable: true
+        imageUrl:
+          type: string
+          nullable: true
+
+    UpdatePostRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        text:
+          type: string
+          minLength: 1
+          maxLength: 4000
+        asSociety:
+          type: boolean
+        linkUrl:
+          type: string
+          nullable: true
+        imageUrl:
+          type: string
+          nullable: true
+        status:
+          $ref: '#/components/schemas/PostStatus'
+        rejectReason:
+          type: string
+          nullable: true
+        pinned:
+          type: boolean
+
+    SetReactionRequest:
+      type: object
+      additionalProperties: false
+      required: [type]
+      properties:
+        type:
+          nullable: true
+          type: string
+          enum: [like, celebrate, insightful, null]
+
+    CommentItem:
+      type: object
+      additionalProperties: false
+      required: [id, postId, authorPersonId, authorName, authorPhotoUrl, parentId, text, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        postId:
+          type: string
+          format: uuid
+        authorPersonId:
+          type: string
+          format: uuid
+        authorName:
+          type: string
+        authorPhotoUrl:
+          type: string
+        parentId:
+          type: string
+          format: uuid
+          nullable: true
+        text:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+
+    CreateCommentRequest:
+      type: object
+      additionalProperties: false
+      required: [text]
+      properties:
+        text:
+          type: string
+          minLength: 1
+          maxLength: 1000
+        parentId:
+          type: string
+          format: uuid
+          nullable: true
+
+    ReportItem:
+      type: object
+      additionalProperties: false
+      required: [id, targetType, targetId, targetPreview, reason, status, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        targetType:
+          $ref: '#/components/schemas/ReportTargetType'
+        targetId:
+          type: string
+          format: uuid
+        targetPreview:
+          type: string
+        reason:
+          type: string
+        status:
+          $ref: '#/components/schemas/ReportStatus'
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    CreateReportRequest:
+      type: object
+      additionalProperties: false
+      required: [targetType, targetId, reason]
+      properties:
+        targetType:
+          $ref: '#/components/schemas/ReportTargetType'
+        targetId:
+          type: string
+          format: uuid
+        reason:
+          type: string
+          minLength: 3
+          maxLength: 500
+
+    UpdateReportRequest:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [resolved, dismissed]
+
+    ConnectionRecord:
+      type: object
+      additionalProperties: false
+      required: [pairId, fromPersonId, toPersonId, otherPerson, status, createdAt, updatedAt]
+      properties:
+        pairId:
+          type: string
+        fromPersonId:
+          type: string
+          format: uuid
+        toPersonId:
+          type: string
+          format: uuid
+        otherPerson:
+          $ref: '#/components/schemas/PersonSummary'
+        status:
+          $ref: '#/components/schemas/ConnectionStatus'
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    CreateConnectionRequest:
+      type: object
+      additionalProperties: false
+      required: [toPersonId]
+      properties:
+        toPersonId:
+          type: string
+          format: uuid
+
+    NotificationItem:
+      type: object
+      additionalProperties: false
+      required: [id, type, title, body, entityType, entityId, readAt, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        type:
+          type: string
+        title:
+          type: string
+        body:
+          type: string
+        entityType:
+          type: string
+          nullable: true
+        entityId:
+          type: string
+          format: uuid
+          nullable: true
+        readAt:
+          type: string
+          format: date-time
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+
+    EventItem:
+      type: object
+      additionalProperties: false
+      required: [id, title, startAt, endsAt, venue, organizer, description, coverUrl, registerUrl, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        title:
+          type: string
+        startAt:
+          type: string
+          format: date-time
+        endsAt:
+          type: string
+          format: date-time
+          nullable: true
+        venue:
+          type: string
+        organizer:
+          type: string
+        description:
+          type: string
+        coverUrl:
+          type: string
+          nullable: true
+        registerUrl:
+          type: string
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    CreateEventRequest:
+      type: object
+      additionalProperties: false
+      required: [title, startAt]
+      properties:
+        title:
+          type: string
+          minLength: 2
+          maxLength: 200
+        startAt:
+          type: string
+          format: date-time
+        endsAt:
+          type: string
+          format: date-time
+          nullable: true
+        venue:
+          type: string
+          maxLength: 200
+        organizer:
+          type: string
+          maxLength: 150
+        description:
+          type: string
+          maxLength: 4000
+        coverUrl:
+          type: string
+          nullable: true
+        registerUrl:
+          type: string
+          nullable: true
+
+    UpdateEventRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        title:
+          type: string
+          minLength: 2
+          maxLength: 200
+        startAt:
+          type: string
+          format: date-time
+        endsAt:
+          type: string
+          format: date-time
+          nullable: true
+        venue:
+          type: string
+          maxLength: 200
+        organizer:
+          type: string
+          maxLength: 150
+        description:
+          type: string
+          maxLength: 4000
+        coverUrl:
+          type: string
+          nullable: true
+        registerUrl:
+          type: string
+          nullable: true
+
+    CalendarEntry:
+      type: object
+      additionalProperties: false
+      required: [id, entryDate, title, category, sourceUrl, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        entryDate:
+          type: string
+          format: date
+        title:
+          type: string
+        category:
+          $ref: '#/components/schemas/CalendarCategory'
+        sourceUrl:
+          type: string
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    CreateCalendarEntryRequest:
+      type: object
+      additionalProperties: false
+      required: [entryDate, title, category]
+      properties:
+        entryDate:
+          type: string
+          format: date
+        title:
+          type: string
+          minLength: 2
+          maxLength: 200
+        category:
+          $ref: '#/components/schemas/CalendarCategory'
+        sourceUrl:
+          type: string
+          nullable: true
+
+    UpdateCalendarEntryRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        entryDate:
+          type: string
+          format: date
+        title:
+          type: string
+          minLength: 2
+          maxLength: 200
+        category:
+          $ref: '#/components/schemas/CalendarCategory'
+        sourceUrl:
+          type: string
+          nullable: true
+
+    AchievementItem:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - title
+        - people
+        - category
+        - achievedDate
+        - description
+        - imageUrl
+        - status
+        - featured
+        - submittedByPersonId
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        title:
+          type: string
+        people:
+          type: string
+        category:
+          $ref: '#/components/schemas/AchievementCategory'
+        achievedDate:
+          type: string
+          format: date
+        description:
+          type: string
+        imageUrl:
+          type: string
+          nullable: true
+        status:
+          $ref: '#/components/schemas/PostStatus'
+        featured:
+          type: boolean
+        submittedByPersonId:
+          type: string
+          format: uuid
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    CreateAchievementRequest:
+      type: object
+      additionalProperties: false
+      required: [title, people, category, achievedDate]
+      properties:
+        title:
+          type: string
+          minLength: 2
+          maxLength: 200
+        people:
+          type: string
+          minLength: 2
+          maxLength: 300
+        category:
+          $ref: '#/components/schemas/AchievementCategory'
+        achievedDate:
+          type: string
+          format: date
+        description:
+          type: string
+          maxLength: 2000
+        imageUrl:
+          type: string
+          nullable: true
+
+    UpdateAchievementRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        title:
+          type: string
+          minLength: 2
+          maxLength: 200
+        people:
+          type: string
+          minLength: 2
+          maxLength: 300
+        category:
+          $ref: '#/components/schemas/AchievementCategory'
+        achievedDate:
+          type: string
+          format: date
+        description:
+          type: string
+          maxLength: 2000
+        imageUrl:
+          type: string
+          nullable: true
+        status:
+          $ref: '#/components/schemas/PostStatus'
+        featured:
+          type: boolean
+
+    ConcernReply:
+      type: object
+      additionalProperties: false
+      required: [id, handlerRoleLabel, message, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        handlerRoleLabel:
+          type: string
+          enum: [General Secretary, Faculty Advisor]
+        message:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+
+    CreateConcernRequest:
+      type: object
+      additionalProperties: false
+      required: [route, category, text]
+      properties:
+        route:
+          $ref: '#/components/schemas/ConcernRoute'
+        category:
+          type: string
+          minLength: 2
+          maxLength: 80
+        text:
+          type: string
+          minLength: 10
+          maxLength: 2000
+
+    CreateConcernResponse:
+      type: object
+      additionalProperties: false
+      required: [trackingCode, trackingHint, route, category, status, createdAt]
+      properties:
+        trackingCode:
+          type: string
+          pattern: '^SWE-[A-Z0-9]{4}-[A-Z0-9]{4}$'
+        trackingHint:
+          type: string
+        route:
+          $ref: '#/components/schemas/ConcernRoute'
+        category:
+          type: string
+        status:
+          $ref: '#/components/schemas/ConcernStatus'
+        createdAt:
+          type: string
+          format: date-time
+
+    ConcernPublicTracking:
+      type: object
+      additionalProperties: false
+      required: [trackingHint, route, category, status, isOverdue, replies, createdAt, updatedAt]
+      properties:
+        trackingHint:
+          type: string
+        route:
+          $ref: '#/components/schemas/ConcernRoute'
+        category:
+          type: string
+        status:
+          $ref: '#/components/schemas/ConcernStatus'
+        isOverdue:
+          type: boolean
+        replies:
+          type: array
+          items:
+            $ref: '#/components/schemas/ConcernReply'
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    ConcernAdminItem:
+      type: object
+      additionalProperties: false
+      required: [id, trackingHint, route, category, text, status, isOverdue, escalatedAt, replies, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        trackingHint:
+          type: string
+        route:
+          $ref: '#/components/schemas/ConcernRoute'
+        category:
+          type: string
+        text:
+          type: string
+        status:
+          $ref: '#/components/schemas/ConcernStatus'
+        isOverdue:
+          type: boolean
+        escalatedAt:
+          type: string
+          format: date-time
+          nullable: true
+        replies:
+          type: array
+          items:
+            $ref: '#/components/schemas/ConcernReply'
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    UpdateConcernRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        status:
+          $ref: '#/components/schemas/ConcernStatus'
+        route:
+          type: string
+          enum: [advisor]
+        replyMessage:
+          type: string
+          minLength: 1
+          maxLength: 2000
+
+paths:
+  /healthz:
+    get:
+      tags: [Platform]
+      summary: Liveness probe
+      responses:
+        '200':
+          description: Service is alive
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+
+  /readyz:
+    get:
+      tags: [Platform]
+      summary: Readiness probe (verifies PostgreSQL connectivity)
+      responses:
+        '200':
+          description: Service and database are ready
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReadyResponse'
+        '503':
+          description: Database unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /settings/public:
+    get:
+      tags: [Platform]
+      summary: Public identity & platform settings
+      responses:
+        '200':
+          description: Public settings
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PublicSettings'
+
+  /settings/identity:
+    put:
+      tags: [Platform]
+      summary: Update identity & platform settings (Primary Admin GS + X-Step-Up)
+      security:
+        - bearerAuth: []
+          stepUpAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IdentitySettingsInput'
+      responses:
+        '200':
+          description: Updated settings
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PublicSettings'
+        '400':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Forbidden or step-up required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /auth/identify:
+    post:
+      tags: [Auth]
+      summary: Email-first identification (login, signup, or resend_otp)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IdentifyRequest'
+      responses:
+        '200':
+          description: Identification decision
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IdentifyResponse'
+        '403':
+          description: Account suspended
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Invalid or disallowed email
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /auth/signup:
+    post:
+      tags: [Auth]
+      summary: Create account, link/create person, and send email OTP
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SignupRequest'
+      responses:
+        '201':
+          description: Account created, OTP sent
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SignupResponse'
+        '400':
+          description: Validation or weak password error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Account exists or regNo email conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Invalid email or person kind mismatch
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /auth/verify-otp:
+    post:
+      tags: [Auth]
+      summary: Verify 6-digit signup email OTP and issue tokens
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VerifyOtpRequest'
+      responses:
+        '200':
+          description: Email verified and session tokens issued
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthTokensResponse'
+        '400':
+          description: Invalid or expired OTP
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Account suspended
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Max OTP attempts exceeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /auth/resend-otp:
+    post:
+      tags: [Auth]
+      summary: Resend email verification or password reset OTP
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResendOtpRequest'
+      responses:
+        '200':
+          description: OTP sent (or neutral response for password_reset)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResendOtpResponse'
+        '403':
+          description: Account suspended
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Already verified
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Cooldown or hourly cap exceeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: Login with email and password
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Authenticated session
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthTokensResponse'
+        '401':
+          description: Invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Email not verified or account suspended
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Account locked or IP rate-limited
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /auth/refresh:
+    post:
+      tags: [Auth]
+      summary: Rotate refresh token and issue fresh access token
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshRequest'
+      responses:
+        '200':
+          description: Rotated tokens
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthTokensResponse'
+        '401':
+          description: Invalid, expired, or reused refresh token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Account suspended
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /auth/logout:
+    post:
+      tags: [Auth]
+      summary: Revoke refresh token family
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LogoutRequest'
+      responses:
+        '204':
+          description: Logged out
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /auth/forgot-password:
+    post:
+      tags: [Auth]
+      summary: Request password reset OTP (neutral 200)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ForgotPasswordRequest'
+      responses:
+        '200':
+          description: Neutral confirmation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+
+  /auth/reset-password:
+    post:
+      tags: [Auth]
+      summary: Reset password with OTP, bump token_version, revoke refresh tokens
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResetPasswordRequest'
+      responses:
+        '200':
+          description: Password reset
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+        '400':
+          description: Invalid OTP or weak password
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Account suspended
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Max OTP attempts exceeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /auth/step-up:
+    post:
+      tags: [Auth]
+      summary: Verify password to issue 5-minute X-Step-Up JWT
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StepUpRequest'
+      responses:
+        '200':
+          description: Step-up token issued
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StepUpResponse'
+        '401':
+          description: Invalid password or unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /auth/change-password:
+    post:
+      tags: [Auth]
+      summary: Change current password, bump token_version, revoke refresh tokens
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChangePasswordRequest'
+      responses:
+        '200':
+          description: Password changed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+        '400':
+          description: Weak new password
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Invalid current password or unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /auth/me:
+    get:
+      tags: [Auth]
+      summary: Get current authenticated user profile, roles, and flags
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Current session user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionUser'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    patch:
+      tags: [Auth]
+      summary: Update own profile (strict per-kind fields; active users only)
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateProfileRequest'
+      responses:
+        '200':
+          description: Updated session user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionUser'
+        '400':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Account not active
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Foreign or immutable fields for kind
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /auth/onboarding:
+    put:
+      tags: [Auth]
+      summary: Complete kind-specific onboarding (merges unlinked persons for alumni)
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OnboardingRequest'
+      responses:
+        '200':
+          description: Onboarding completed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionUser'
+        '400':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Email not verified
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: RegNo already claimed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Invalid fields for kind or invalid alumni regNo
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /directory/members:
+    get:
+      tags: [Directory]
+      summary: List student/member directory
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: q
+          in: query
+          schema:
+            type: string
+        - name: session
+          in: query
+          schema:
+            type: string
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Paginated members
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor, hasMore]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/PersonSummary'
+                  nextCursor:
+                    type: string
+                    nullable: true
+                  hasMore:
+                    type: boolean
+
+  /directory/alumni:
+    get:
+      tags: [Directory]
+      summary: List alumni directory
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: q
+          in: query
+          schema:
+            type: string
+        - name: session
+          in: query
+          schema:
+            type: string
+        - name: domain
+          in: query
+          schema:
+            type: string
+        - name: openToMentor
+          in: query
+          schema:
+            type: boolean
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Paginated alumni
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor, hasMore]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/PersonSummary'
+                  nextCursor:
+                    type: string
+                    nullable: true
+                  hasMore:
+                    type: boolean
+
+  /directory/faculty:
+    get:
+      tags: [Directory]
+      summary: List faculty directory
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: q
+          in: query
+          schema:
+            type: string
+        - name: deptCode
+          in: query
+          schema:
+            type: string
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Paginated faculty
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor, hasMore]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/PersonSummary'
+                  nextCursor:
+                    type: string
+                    nullable: true
+                  hasMore:
+                    type: boolean
+
+  /directory/people/{personId}:
+    get:
+      tags: [Directory]
+      summary: Get person profile with connection-gated social links
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: personId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Person detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PersonDetail'
+        '404':
+          description: Person not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /persons:
+    get:
+      tags: [Persons]
+      summary: List persons (Admin+; Moderator+ when pendingApproval=true)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: q
+          in: query
+          schema:
+            type: string
+        - name: kind
+          in: query
+          schema:
+            $ref: '#/components/schemas/PersonKind'
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/UserStatus'
+        - name: pendingApproval
+          in: query
+          schema:
+            type: boolean
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Paginated admin persons list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor, hasMore]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/AdminPerson'
+                  nextCursor:
+                    type: string
+                    nullable: true
+                  hasMore:
+                    type: boolean
+    post:
+      tags: [Persons]
+      summary: Create person record (Admin+)
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreatePersonRequest'
+      responses:
+        '201':
+          description: Created person
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminPerson'
+        '409':
+          description: Duplicate email or regNo
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Invalid kind fields
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /persons/{personId}:
+    patch:
+      tags: [Persons]
+      summary: Update person record (Admin+)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: personId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdatePersonRequest'
+      responses:
+        '200':
+          description: Updated person
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminPerson'
+        '409':
+          description: Duplicate email or regNo
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Advisor faculty guard or invalid kind fields
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /persons/{personId}/approve:
+    post:
+      tags: [Persons]
+      summary: Approve or reject pending alumni account (Moderator+)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: personId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApproveAlumniRequest'
+      responses:
+        '200':
+          description: Alumni status updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminPerson'
+
+  /persons/import:
+    post:
+      tags: [Persons]
+      summary: Bulk CSV import of persons (Admin+)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: dryRun
+          in: query
+          schema:
+            type: boolean
+            default: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [csv]
+              properties:
+                csv:
+                  type: string
+          text/csv:
+            schema:
+              type: string
+      responses:
+        '200':
+          description: Import summary (or dry-run preview)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CsvImportResponse'
+
+  /persons/{personId}/roles:
+    post:
+      tags: [Persons]
+      summary: Grant role (moderator=Admin+; admin/advisor=Primary Admin GS + X-Step-Up)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: personId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RoleGrantRequest'
+      responses:
+        '200':
+          description: Role granted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminPerson'
+        '422':
+          description: Advisor requires faculty person
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /persons/{personId}/roles/{role}:
+    delete:
+      tags: [Persons]
+      summary: Revoke role (moderator=Admin+; admin/advisor=Primary Admin GS + X-Step-Up)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: personId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: role
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/PersonRole'
+      responses:
+        '200':
+          description: Role revoked
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminPerson'
+        '409':
+          description: Cannot remove primary admin or leave zero admins
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /committee/positions:
+    get:
+      tags: [Committee]
+      summary: List standard committee positions
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Committee positions
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/CommitteePosition'
+
+  /committee/active:
+    get:
+      tags: [Committee]
+      summary: Get active executive committee term and members
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Active committee (null if none yet)
+          content:
+            application/json:
+              schema:
+                nullable: true
+                allOf:
+                  - $ref: '#/components/schemas/CommitteeTermWithMembers'
+
+  /committee/terms:
+    get:
+      tags: [Committee]
+      summary: List all committee terms
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Committee terms
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/CommitteeTerm'
+    post:
+      tags: [Committee]
+      summary: Create draft or archived committee term (Admin+)
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateCommitteeTermRequest'
+      responses:
+        '201':
+          description: Term created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommitteeTerm'
+
+  /committee/terms/{termId}:
+    get:
+      tags: [Committee]
+      summary: Get committee term with members
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: termId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Committee term details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommitteeTermWithMembers'
+    patch:
+      tags: [Committee]
+      summary: Update committee term metadata (Admin+)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: termId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateCommitteeTermRequest'
+      responses:
+        '200':
+          description: Updated committee term
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommitteeTerm'
+
+  /committee/terms/{termId}/members:
+    put:
+      tags: [Committee]
+      summary: Replace committee term roster (Admin+; GS slot protected on active terms)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: termId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PutCommitteeMembersRequest'
+      responses:
+        '200':
+          description: Updated roster
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommitteeTermWithMembers'
+        '409':
+          description: Cannot replace active GS without handover
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /committee/terms/{termId}/activate:
+    post:
+      tags: [Committee]
+      summary: Atomic GS handover & committee term activation (Primary Admin GS + X-Step-Up)
+      security:
+        - bearerAuth: []
+          stepUpAuth: []
+      parameters:
+        - name: termId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ActivateCommitteeTermRequest'
+      responses:
+        '200':
+          description: Term activated and GS authority transferred
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ActivateCommitteeTermResponse'
+        '409':
+          description: Term is not draft
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: gs_needs_account or gs_position_mismatch
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /memberships/me:
+    get:
+      tags: [Memberships]
+      summary: Get current user's membership status, code, and payment history
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Membership summary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MyMembershipResponse'
+
+  /memberships:
+    get:
+      tags: [Memberships]
+      summary: List memberships (Moderator+)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: q
+          in: query
+          schema:
+            type: string
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/MembershipStatus'
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Paginated memberships
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor, hasMore]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Membership'
+                  nextCursor:
+                    type: string
+                    nullable: true
+                  hasMore:
+                    type: boolean
+    post:
+      tags: [Memberships]
+      summary: Grant or renew paid membership and record payment (Moderator+)
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateMembershipRequest'
+      responses:
+        '201':
+          description: Membership activated/renewed and payment recorded
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [membership, payment]
+                properties:
+                  membership:
+                    $ref: '#/components/schemas/Membership'
+                  payment:
+                    $ref: '#/components/schemas/MembershipPayment'
+
+  /memberships/{membershipId}:
+    patch:
+      tags: [Memberships]
+      summary: Update membership status or paidUntil (Moderator+)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: membershipId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateMembershipRequest'
+      responses:
+        '200':
+          description: Updated membership
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Membership'
+
+  /posts:
+    get:
+      tags: [Feed]
+      summary: List live feed posts
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: filter
+          in: query
+          schema:
+            type: string
+            enum: [all, society, students]
+            default: all
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Paginated live posts
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor, hasMore]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/PostItem'
+                  nextCursor:
+                    type: string
+                    nullable: true
+                  hasMore:
+                    type: boolean
+    post:
+      tags: [Feed]
+      summary: Create post (Paid Member+; asSociety=true requires Active Committee+)
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreatePostRequest'
+      responses:
+        '201':
+          description: Post created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PostItem'
+
+  /posts/mine:
+    get:
+      tags: [Feed]
+      summary: List own posts regardless of moderation status
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Paginated own posts
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor, hasMore]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/PostItem'
+                  nextCursor:
+                    type: string
+                    nullable: true
+                  hasMore:
+                    type: boolean
+
+  /posts/pending:
+    get:
+      tags: [Feed]
+      summary: List pending posts moderation queue (Moderator+)
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Paginated pending posts
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor, hasMore]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/PostItem'
+                  nextCursor:
+                    type: string
+                    nullable: true
+                  hasMore:
+                    type: boolean
+
+  /posts/{postId}:
+    get:
+      tags: [Feed]
+      summary: Get single post (live or own or Moderator+)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: postId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Post detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PostItem'
+    patch:
+      tags: [Feed]
+      summary: Edit own pending/needs_edit post or moderate post (Moderator+)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: postId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdatePostRequest'
+      responses:
+        '200':
+          description: Updated post
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PostItem'
+    delete:
+      tags: [Feed]
+      summary: Delete post (own or Moderator+)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: postId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Post deleted
+
+  /posts/{postId}/reactions:
+    put:
+      tags: [Feed]
+      summary: Set or clear reaction on a live post
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: postId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SetReactionRequest'
+      responses:
+        '200':
+          description: Updated post reaction summary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PostItem'
+
+  /posts/{postId}/comments:
+    get:
+      tags: [Feed]
+      summary: List comments on a live post
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: postId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Paginated comments
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor, hasMore]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/CommentItem'
+                  nextCursor:
+                    type: string
+                    nullable: true
+                  hasMore:
+                    type: boolean
+    post:
+      tags: [Feed]
+      summary: Add comment or 1-level reply on a live post
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: postId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateCommentRequest'
+      responses:
+        '201':
+          description: Comment created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommentItem'
+
+  /posts/{postId}/comments/{commentId}:
+    delete:
+      tags: [Feed]
+      summary: Delete comment (own or Moderator+)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: postId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: commentId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Comment deleted
+
+  /reports:
+    post:
+      tags: [Reports]
+      summary: Submit content/person report
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateReportRequest'
+      responses:
+        '201':
+          description: Report submitted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReportItem'
+    get:
+      tags: [Reports]
+      summary: List moderation reports (Moderator+ or Advisor)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/ReportStatus'
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Paginated reports
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor, hasMore]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ReportItem'
+                  nextCursor:
+                    type: string
+                    nullable: true
+                  hasMore:
+                    type: boolean
+
+  /reports/{reportId}:
+    patch:
+      tags: [Reports]
+      summary: Resolve or dismiss report (Moderator+ or Advisor)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: reportId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateReportRequest'
+      responses:
+        '200':
+          description: Updated report
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReportItem'
+
+  /connections:
+    get:
+      tags: [Connections]
+      summary: List user's pending and accepted connections
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/ConnectionStatus'
+      responses:
+        '200':
+          description: Connection list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ConnectionRecord'
+    post:
+      tags: [Connections]
+      summary: Send connection request
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateConnectionRequest'
+      responses:
+        '201':
+          description: Connection request created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConnectionRecord'
+
+  /connections/{pairId}/accept:
+    patch:
+      tags: [Connections]
+      summary: Accept incoming connection request
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: pairId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Connection accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConnectionRecord'
+
+  /connections/{pairId}:
+    delete:
+      tags: [Connections]
+      summary: Remove or decline connection
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: pairId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '204':
+          description: Connection removed
+
+  /notifications:
+    get:
+      tags: [Notifications]
+      summary: List current user's notifications
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Paginated notifications + unreadCount
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor, hasMore, unreadCount]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/NotificationItem'
+                  nextCursor:
+                    type: string
+                    nullable: true
+                  hasMore:
+                    type: boolean
+                  unreadCount:
+                    type: integer
+
+  /notifications/{id}/read:
+    patch:
+      tags: [Notifications]
+      summary: Mark single notification read
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Marked read
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotificationItem'
+
+  /notifications/read-all:
+    post:
+      tags: [Notifications]
+      summary: Mark all user notifications read
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: All notifications marked read
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [updatedCount]
+                properties:
+                  updatedCount:
+                    type: integer
+
+  /events:
+    get:
+      tags: [Events]
+      summary: List society events
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Paginated events
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor, hasMore]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/EventItem'
+                  nextCursor:
+                    type: string
+                    nullable: true
+                  hasMore:
+                    type: boolean
+    post:
+      tags: [Events]
+      summary: Create event (Active Committee+)
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateEventRequest'
+      responses:
+        '201':
+          description: Event created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventItem'
+
+  /events/{id}:
+    get:
+      tags: [Events]
+      summary: Get single event
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Event detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventItem'
+    patch:
+      tags: [Events]
+      summary: Update event (Active Committee+)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateEventRequest'
+      responses:
+        '200':
+          description: Updated event
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventItem'
+    delete:
+      tags: [Events]
+      summary: Delete event (Active Committee+)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Event deleted
+
+  /calendar:
+    get:
+      tags: [Calendar]
+      summary: List academic & society calendar entries
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: from
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: to
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: category
+          in: query
+          schema:
+            $ref: '#/components/schemas/CalendarCategory'
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Paginated calendar entries
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor, hasMore]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/CalendarEntry'
+                  nextCursor:
+                    type: string
+                    nullable: true
+                  hasMore:
+                    type: boolean
+    post:
+      tags: [Calendar]
+      summary: Create calendar entry (Active Committee+)
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateCalendarEntryRequest'
+      responses:
+        '201':
+          description: Calendar entry created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CalendarEntry'
+
+  /calendar/{id}:
+    patch:
+      tags: [Calendar]
+      summary: Update calendar entry (Active Committee+)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateCalendarEntryRequest'
+      responses:
+        '200':
+          description: Updated calendar entry
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CalendarEntry'
+    delete:
+      tags: [Calendar]
+      summary: Delete calendar entry (Active Committee+)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Calendar entry deleted
+
+  /achievements:
+    get:
+      tags: [Achievements]
+      summary: List live achievements wall
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: category
+          in: query
+          schema:
+            $ref: '#/components/schemas/AchievementCategory'
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Paginated live achievements
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor, hasMore]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/AchievementItem'
+                  nextCursor:
+                    type: string
+                    nullable: true
+                  hasMore:
+                    type: boolean
+    post:
+      tags: [Achievements]
+      summary: Submit achievement (Paid Member+; live immediately for Moderator+)
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateAchievementRequest'
+      responses:
+        '201':
+          description: Achievement submitted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AchievementItem'
+
+  /achievements/pending:
+    get:
+      tags: [Achievements]
+      summary: List pending achievements queue (Moderator+)
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Paginated pending achievements
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor, hasMore]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/AchievementItem'
+                  nextCursor:
+                    type: string
+                    nullable: true
+                  hasMore:
+                    type: boolean
+
+  /achievements/{id}:
+    patch:
+      tags: [Achievements]
+      summary: Moderate or toggle featured achievement (Moderator+; atomic single featured)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateAchievementRequest'
+      responses:
+        '200':
+          description: Updated achievement
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AchievementItem'
+    delete:
+      tags: [Achievements]
+      summary: Delete achievement (own pending/needs_edit or Moderator+)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Achievement deleted
+
+  /concerns:
+    post:
+      tags: [Concerns]
+      summary: Submit anonymous concern (Ovijog); zero PII stored or logged
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateConcernRequest'
+      responses:
+        '201':
+          description: Anonymous concern recorded; plaintext trackingCode returned once
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreateConcernResponse'
+    get:
+      tags: [Concerns]
+      summary: List concerns inbox (Primary Admin GS = society route; Advisor = all routes)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/ConcernStatus'
+        - name: route
+          in: query
+          schema:
+            $ref: '#/components/schemas/ConcernRoute'
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Paginated concerns
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor, hasMore]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ConcernAdminItem'
+                  nextCursor:
+                    type: string
+                    nullable: true
+                  hasMore:
+                    type: boolean
+        '403':
+          description: Forbidden (e.g. GS querying route=advisor)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /concerns/track/{code}:
+    get:
+      tags: [Concerns]
+      summary: Track anonymous concern status and replies by tracking code
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: code
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Concern tracking status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConcernPublicTracking'
+        '404':
+          description: Tracking code not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /concerns/{id}:
+    patch:
+      tags: [Concerns]
+      summary: Update concern status, escalate society->advisor, or append reply
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateConcernRequest'
+      responses:
+        '200':
+          description: Updated concern
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConcernAdminItem'
+        '403':
+          description: Forbidden (e.g. GS accessing advisor-route concern)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Concern not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'

@@ -4,15 +4,14 @@ import 'package:go_router/go_router.dart';
 import '../../core/models/models.dart';
 import '../../core/providers/app_providers.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/utils/formatters.dart';
 import '../../core/widgets/common_widgets.dart';
 
-/// Profile screen matching Stitch profile/code.html:
-/// White header with full-width Edit profile button, completion bar, and inset grouped lists.
 class ProfileScreen extends ConsumerWidget {
   const ProfileScreen({super.key});
 
   void _showGuidelines(BuildContext context) {
-    showModalBottomSheet(
+    showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
       builder: (ctx) => Padding(
@@ -46,260 +45,345 @@ class ProfileScreen extends ConsumerWidget {
     );
   }
 
+  List<String> _roleBadges(AppUser user) {
+    return [
+      if (user.isPrimaryAdmin) 'Primary Admin (GS)',
+      if (!user.isPrimaryAdmin && user.isAdmin) 'Admin',
+      if (user.isModerator) 'Moderator',
+      if (user.isAdvisor) 'Advisor',
+      if (user.isCommitteeMember) 'Committee',
+    ];
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final repo = ref.watch(repositoryProvider);
-    final user = ref.watch(currentUserProvider).value;
+    final user = ref.watch(authProvider).value;
     if (user == null) {
       return const Scaffold(body: SizedBox.shrink());
     }
 
-    final myPosts = ref.watch(myPostsProvider(user.uid)).value ?? const [];
-    final pendingCount =
-        myPosts.where((p) => p.status == PostStatus.pending).length;
-    final conns = ref.watch(myConnectionsProvider(user.uid)).value ?? const [];
-    final acceptedConns = conns.where((c) => c.status == 'accepted').length;
+    final settings =
+        ref.watch(publicSettingsProvider).value ?? const PublicSettings.defaults();
+    final membership = ref.watch(myMembershipProvider).value;
+    final isPaidMember = membership?.isPaidMember ?? user.isPaidMember;
+    final memberCode = membership?.membership?.memberCode ?? user.memberCode;
+
+    final myPostsPage = ref.watch(myPostsProvider).value;
+    final pendingCount = (myPostsPage?.items ?? const <PostItem>[])
+        .where((p) => p.status == PostStatus.pending)
+        .length;
+    final conns = ref.watch(connectionsProvider).value ?? const <ConnectionItem>[];
+    final acceptedConns = conns.where((c) => c.isAccepted).length;
+    final unreadNotifs = ref.watch(unreadNotificationCountProvider);
+    final roleBadges = _roleBadges(user);
     final text = Theme.of(context).textTheme;
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Profile')),
-      body: ListView(
-        children: [
-          // Header & Profile Completion on pure white surface
-          Container(
-            decoration: const BoxDecoration(
-              color: AppColors.surface,
-              border: Border(
-                bottom: BorderSide(color: AppColors.divider, width: 1),
+      appBar: AppBar(
+        title: const Text('Profile'),
+        actions: const [NotificationBellButton()],
+      ),
+      body: RefreshIndicator(
+        color: AppColors.primary,
+        onRefresh: () async {
+          await ref.read(authProvider.notifier).refreshUser();
+          ref.invalidate(myMembershipProvider);
+          ref.invalidate(myPostsProvider);
+          ref.invalidate(connectionsProvider);
+        },
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          children: [
+            Container(
+              decoration: const BoxDecoration(
+                color: AppColors.surface,
+                border: Border(
+                  bottom: BorderSide(color: AppColors.divider, width: 1),
+                ),
               ),
-            ),
-            padding: const EdgeInsets.all(AppSpacing.lg),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    AppAvatar(
-                      name: user.name,
-                      photoUrl: user.photoUrl,
-                      size: 64,
+              padding: const EdgeInsets.all(AppSpacing.lg),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      AppAvatar(
+                        name: user.fullName,
+                        photoUrl: user.photoUrl,
+                        size: 64,
+                      ),
+                      const SizedBox(width: AppSpacing.lg),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(user.fullName, style: text.headlineMedium),
+                            const SizedBox(height: AppSpacing.xs),
+                            Text(
+                              user.subtitle,
+                              style: text.bodyMedium
+                                  ?.copyWith(color: AppColors.textSecondary)
+                                  .merge(AppTheme.tabular),
+                            ),
+                            if (user.regNo != null &&
+                                user.regNo!.isNotEmpty) ...[
+                              const SizedBox(height: 2),
+                              Text(
+                                user.regNo!,
+                                style: text.bodySmall?.merge(AppTheme.tabular),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (roleBadges.isNotEmpty) ...[
+                    const SizedBox(height: AppSpacing.md),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: roleBadges
+                          .map(
+                            (badge) => Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 4,
+                              ),
+                              decoration: BoxDecoration(
+                                color: badge == 'Primary Admin (GS)'
+                                    ? AppColors.ink
+                                    : AppColors.surface2,
+                                borderRadius: BorderRadius.circular(
+                                  AppRadius.sm,
+                                ),
+                              ),
+                              child: Text(
+                                badge,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: badge == 'Primary Admin (GS)'
+                                      ? Colors.white
+                                      : AppColors.ink,
+                                ),
+                              ),
+                            ),
+                          )
+                          .toList(),
                     ),
-                    const SizedBox(width: AppSpacing.lg),
-                    Expanded(
+                  ],
+                  const SizedBox(height: AppSpacing.lg),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton(
+                      style: OutlinedButton.styleFrom(
+                        backgroundColor: AppColors.surface,
+                      ),
+                      onPressed: () => context.push('/profile/edit'),
+                      child: const Text('Edit profile'),
+                    ),
+                  ),
+                  if (!isPaidMember && user.kind == PersonKind.student) ...[
+                    const SizedBox(height: AppSpacing.lg),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(AppSpacing.lg),
+                      decoration: BoxDecoration(
+                        color: AppColors.surface2,
+                        borderRadius: BorderRadius.circular(AppRadius.md),
+                      ),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(user.name, style: text.headlineMedium),
-                          const SizedBox(height: AppSpacing.xs),
                           Text(
-                            user.subtitle,
-                            style: text.bodyMedium
-                                ?.copyWith(color: AppColors.textSecondary)
-                                .merge(AppTheme.tabular),
+                            "You're not a paid member yet — ৳${settings.membershipFeeBdt}",
+                            style: text.titleSmall?.merge(AppTheme.tabular),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            'Pay the membership fee to the Treasurer to unlock posting and your digital Member ID.',
+                            style: text.bodySmall,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ] else if (isPaidMember) ...[
+                    const SizedBox(height: AppSpacing.lg),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(AppSpacing.md),
+                      decoration: BoxDecoration(
+                        color: AppColors.surface2,
+                        borderRadius: BorderRadius.circular(AppRadius.md),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.verified_outlined,
+                            size: 20,
+                            color: AppColors.ink,
+                          ),
+                          const SizedBox(width: AppSpacing.sm),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  memberCode != null && memberCode.isNotEmpty
+                                      ? 'Active member · $memberCode'
+                                      : 'Active committee member',
+                                  style:
+                                      text.titleSmall?.merge(AppTheme.tabular),
+                                ),
+                                if (membership != null &&
+                                    membership.payments.isNotEmpty)
+                                  Text(
+                                    'Last payment: ৳${membership.payments.first.amountBdt} via ${membership.payments.first.paymentMethod.label} on ${AppFormatters.fullDate(membership.payments.first.paidAt)}',
+                                    style:
+                                        text.bodySmall?.merge(AppTheme.tabular),
+                                  ),
+                              ],
+                            ),
                           ),
                         ],
                       ),
                     ),
                   ],
-                ),
-                const SizedBox(height: AppSpacing.lg),
-                SizedBox(
-                  width: double.infinity,
-                  child: OutlinedButton(
-                    style: OutlinedButton.styleFrom(
-                      backgroundColor: AppColors.surface,
-                    ),
-                    onPressed: () => context.push('/profile/edit'),
-                    child: const Text('Edit profile'),
-                  ),
-                ),
-                if (!user.isMember && user.type == UserType.student) ...[
-                  const SizedBox(height: AppSpacing.lg),
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(AppSpacing.lg),
-                    decoration: BoxDecoration(
-                      color: AppColors.surface2,
-                      borderRadius: BorderRadius.circular(AppRadius.md),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                  if (user.profileCompletionSteps < 6) ...[
+                    const SizedBox(height: AppSpacing.md),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         Text(
-                          "You're not a paid member yet — ৳1,000",
-                          style: text.titleSmall?.merge(AppTheme.tabular),
+                          'Profile ${user.profileCompletionSteps} of 6 complete',
+                          style: text.bodySmall?.merge(AppTheme.tabular),
                         ),
-                        const SizedBox(height: 4),
-                        Text(
-                          'Pay the membership fee to the Treasurer to unlock posting and your digital Member ID.',
-                          style: text.bodySmall,
+                        TextButton(
+                          onPressed: () => context.push('/profile/edit'),
+                          style: TextButton.styleFrom(
+                            foregroundColor: AppColors.primary,
+                            padding: const EdgeInsets.symmetric(horizontal: 4),
+                          ),
+                          child: const Text('Complete'),
                         ),
                       ],
                     ),
-                  ),
-                ] else if (user.profileCompletionSteps < 6) ...[
-                  const SizedBox(height: AppSpacing.md),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(
-                        'Profile ${user.profileCompletionSteps} of 6 complete',
-                        style: text.bodySmall?.merge(AppTheme.tabular),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(AppRadius.full),
+                      child: LinearProgressIndicator(
+                        value: user.profileCompletionSteps / 6,
+                        minHeight: 6,
+                        backgroundColor: AppColors.surface2,
+                        valueColor:
+                            const AlwaysStoppedAnimation(AppColors.primary),
                       ),
-                      TextButton(
-                        onPressed: () => context.push('/profile/edit'),
-                        style: TextButton.styleFrom(
-                          foregroundColor: AppColors.primary,
-                          padding: const EdgeInsets.symmetric(horizontal: 4),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.all(AppSpacing.lg),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _InsetGroup(
+                    children: [
+                      if (isPaidMember ||
+                          (user.regNo ?? '').isNotEmpty ||
+                          (memberCode ?? '').isNotEmpty)
+                        _GroupRow(
+                          label: 'Member ID card',
+                          trailingText: memberCode ?? user.regNo,
+                          onTap: () => context.push('/profile/id-card'),
                         ),
-                        child: const Text('Complete'),
+                      _GroupRow(
+                        label: 'Notifications',
+                        trailingText:
+                            unreadNotifs > 0 ? '$unreadNotifs unread' : null,
+                        onTap: () => context.push('/notifications'),
+                      ),
+                      _GroupRow(
+                        label: 'Connections',
+                        trailingText: '$acceptedConns',
+                        onTap: () => context.push('/people/connections'),
+                      ),
+                      _GroupRow(
+                        label: 'My posts',
+                        trailingText:
+                            pendingCount > 0 ? '$pendingCount pending' : null,
+                        onTap: () => context.push('/profile/my-posts'),
                       ),
                     ],
                   ),
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(AppRadius.full),
-                    child: LinearProgressIndicator(
-                      value: user.profileCompletionSteps / 6,
-                      minHeight: 6,
-                      backgroundColor: AppColors.surface2,
-                      valueColor:
-                          const AlwaysStoppedAnimation(AppColors.primary),
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-
-          // Inset Grouped Lists (iOS Settings-inspired Stitch layout)
-          Padding(
-            padding: const EdgeInsets.all(AppSpacing.lg),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                _InsetGroup(
-                  children: [
-                    if (user.isMember || user.regNo.isNotEmpty)
-                      _GroupRow(
-                        label: 'Member ID card',
-                        trailingText:
-                            user.regNo.isNotEmpty ? user.regNo : null,
-                        onTap: () => context.push('/profile/id-card'),
-                      ),
-                    _GroupRow(
-                      label: 'Connections',
-                      trailingText: '$acceptedConns',
-                      onTap: () => context.push('/people/connections'),
-                    ),
-                    _GroupRow(
-                      label: 'My posts',
-                      trailingText:
-                          pendingCount > 0 ? '$pendingCount pending' : null,
-                      onTap: () => context.push('/profile/my-posts'),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: AppSpacing.lg),
-                _InsetGroup(
-                  children: [
-                    _GroupRow(
-                      label: 'Raise a concern',
-                      onTap: () => context.push('/complaints/raise'),
-                    ),
-                    _GroupRow(
-                      label: 'Track a concern',
-                      onTap: () => context.push('/complaints/track'),
-                    ),
-                    _GroupRow(
-                      label: 'Account & security',
-                      onTap: () => context.push('/profile/security'),
-                    ),
-                  ],
-                ),
-                if (user.isCommitteeOrAbove) ...[
                   const SizedBox(height: AppSpacing.lg),
                   _InsetGroup(
                     children: [
                       _GroupRow(
-                        label: 'Admin console',
-                        trailingText: user.role.name.toUpperCase(),
-                        onTap: () => context.push('/admin'),
+                        label: 'Raise a concern',
+                        onTap: () => context.push('/complaints/raise'),
+                      ),
+                      _GroupRow(
+                        label: 'Track a concern',
+                        onTap: () => context.push('/complaints/track'),
+                      ),
+                      _GroupRow(
+                        label: 'Account & security',
+                        onTap: () => context.push('/profile/security'),
                       ),
                     ],
                   ),
-                ],
-                if (repo.isDemoMode) ...[
-                  const SizedBox(height: AppSpacing.lg),
-                  Text('Preview mode: test roles', style: text.bodySmall),
-                  const SizedBox(height: AppSpacing.sm),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      ChoiceChip(
-                        label: const Text('GS'),
-                        selected: user.role == UserRole.gs,
-                        onSelected: (_) =>
-                            repo.switchDemoRole(UserRole.gs, isMember: true),
-                      ),
-                      ChoiceChip(
-                        label: const Text('Advisor'),
-                        selected: user.role == UserRole.advisor,
-                        onSelected: (_) => repo.switchDemoRole(
-                            UserRole.advisor,
-                            isMember: true),
-                      ),
-                      ChoiceChip(
-                        label: const Text('Paid Member'),
-                        selected: user.role == UserRole.user && user.isMember,
-                        onSelected: (_) =>
-                            repo.switchDemoRole(UserRole.user, isMember: true),
-                      ),
-                      ChoiceChip(
-                        label: const Text('Unpaid Student'),
-                        selected: user.role == UserRole.user && !user.isMember,
-                        onSelected: (_) => repo.switchDemoRole(
-                            UserRole.user,
-                            isMember: false),
-                      ),
-                    ],
-                  ),
-                ],
-                const SizedBox(height: AppSpacing.lg),
-                _InsetGroup(
-                  children: [
-                    _GroupRow(
-                      label: 'Community guidelines',
-                      onTap: () => _showGuidelines(context),
-                    ),
-                    InkWell(
-                      onTap: () async {
-                        final ok = await showConfirmDialog(
-                          context,
-                          title: 'Log out',
-                          message: 'You can sign back in anytime.',
-                          confirmLabel: 'Log out',
-                        );
-                        if (ok) await repo.signOut();
-                      },
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: AppSpacing.lg,
-                          vertical: 14,
+                  if (user.isCommitteeOrAbove) ...[
+                    const SizedBox(height: AppSpacing.lg),
+                    _InsetGroup(
+                      children: [
+                        _GroupRow(
+                          label: 'Admin console',
+                          trailingText: user.primaryRoleLabel.toUpperCase(),
+                          onTap: () => context.push('/admin'),
                         ),
-                        child: Text(
-                          'Log out',
-                          style: text.titleSmall,
-                        ),
-                      ),
+                      ],
                     ),
                   ],
-                ),
-                const SizedBox(height: AppSpacing.xl),
-              ],
+                  const SizedBox(height: AppSpacing.lg),
+                  _InsetGroup(
+                    children: [
+                      _GroupRow(
+                        label: 'Community guidelines',
+                        onTap: () => _showGuidelines(context),
+                      ),
+                      InkWell(
+                        onTap: () async {
+                          final ok = await showConfirmDialog(
+                            context,
+                            title: 'Log out',
+                            message: 'You can sign back in anytime.',
+                            confirmLabel: 'Log out',
+                          );
+                          if (ok) {
+                            await ref.read(authProvider.notifier).logout();
+                          }
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: AppSpacing.lg,
+                            vertical: 14,
+                          ),
+                          child: Text(
+                            'Log out',
+                            style: text.titleSmall,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: AppSpacing.xl),
+                ],
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

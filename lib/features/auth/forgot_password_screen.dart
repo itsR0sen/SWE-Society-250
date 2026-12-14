@@ -1,14 +1,14 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import '../../core/data/api_repository.dart';
-import '../../core/data/demo_repository.dart';
-import '../../core/models/models.dart';
+import '../../core/network/api_client.dart';
 import '../../core/providers/app_providers.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/auth_validators.dart';
 
-/// Handles both sending a password reset email and confirming a reset code in-app.
+/// Handles password reset via email OTP (`POST /auth/forgot-password` +
+/// `POST /auth/reset-password` with `{ email, otp, newPassword }`).
 class ForgotPasswordScreen extends ConsumerStatefulWidget {
   final String? initialEmail;
   const ForgotPasswordScreen({super.key, this.initialEmail});
@@ -22,14 +22,14 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
   final _requestFormKey = GlobalKey<FormState>();
   final _confirmFormKey = GlobalKey<FormState>();
   final _emailCtrl = TextEditingController();
-  final _codeCtrl = TextEditingController();
+  final _otpCtrl = TextEditingController();
   final _newPassCtrl = TextEditingController();
   final _confirmPassCtrl = TextEditingController();
 
   bool _sending = false;
   bool _resetting = false;
   bool _emailSent = false;
-  bool _showCodeForm = false;
+  bool _showOtpForm = false;
   bool _obscureNew = true;
   String? _error;
 
@@ -44,13 +44,13 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
   @override
   void dispose() {
     _emailCtrl.dispose();
-    _codeCtrl.dispose();
+    _otpCtrl.dispose();
     _newPassCtrl.dispose();
     _confirmPassCtrl.dispose();
     super.dispose();
   }
 
-  Future<void> _sendResetEmail() async {
+  Future<void> _sendResetCode() async {
     if (!(_requestFormKey.currentState?.validate() ?? false)) return;
     setState(() {
       _sending = true;
@@ -58,16 +58,19 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
     });
     try {
       await ref
-          .read(repositoryProvider)
-          .sendPasswordResetEmail(_emailCtrl.text.trim());
+          .read(appRepositoryProvider)
+          .forgotPassword(_emailCtrl.text.trim());
       if (mounted) {
-        setState(() => _emailSent = true);
+        setState(() {
+          _emailSent = true;
+          _showOtpForm = true;
+        });
       }
-    } on AuthFailure catch (e) {
+    } on ApiException catch (e) {
       if (mounted) setState(() => _error = e.message);
     } catch (_) {
       if (mounted) {
-        setState(() => _error = 'Could not send reset email. Try again.');
+        setState(() => _error = 'Could not send reset code. Try again.');
       }
     } finally {
       if (mounted) setState(() => _sending = false);
@@ -75,29 +78,35 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
   }
 
   Future<void> _confirmReset() async {
+    if (!(_requestFormKey.currentState?.validate() ?? false)) return;
     if (!(_confirmFormKey.currentState?.validate() ?? false)) return;
     setState(() {
       _resetting = true;
       _error = null;
     });
     try {
-      await ref.read(repositoryProvider).confirmPasswordReset(
-            code: _codeCtrl.text.trim(),
+      await ref.read(appRepositoryProvider).resetPassword(
+            email: _emailCtrl.text.trim(),
+            otp: _otpCtrl.text.trim(),
             newPassword: _newPassCtrl.text,
           );
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('Password reset complete. Sign in with your new password.'),
+            content: Text(
+              'Password reset complete. Sign in with your new password.',
+            ),
           ),
         );
-        context.go('/login');
+        context.go('/auth');
       }
-    } on AuthFailure catch (e) {
+    } on ApiException catch (e) {
       if (mounted) setState(() => _error = e.message);
     } catch (_) {
       if (mounted) {
-        setState(() => _error = 'Could not reset password. Check your code.');
+        setState(
+          () => _error = 'Could not reset password. Check your code and try again.',
+        );
       }
     } finally {
       if (mounted) setState(() => _resetting = false);
@@ -106,7 +115,6 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final repo = ref.watch(repositoryProvider);
     final text = Theme.of(context).textTheme;
 
     return Scaffold(
@@ -118,7 +126,7 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
             Text('Forgot your password?', style: text.headlineLarge),
             const SizedBox(height: AppSpacing.xs),
             Text(
-              'Enter your registered email address and we will send you a link to reset your password.',
+              'Enter your registered email address and we will send you a 6-digit code to reset your password.',
               style: text.bodySmall,
             ),
             const SizedBox(height: AppSpacing.xl),
@@ -129,7 +137,7 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
                   TextFormField(
                     controller: _emailCtrl,
                     keyboardType: TextInputType.emailAddress,
-                    validator: AuthValidators.validateEmail,
+                    validator: (v) => AuthValidators.validateEmail(v),
                     decoration: const InputDecoration(
                       labelText: 'Email address',
                       hintText: 'you@student.sust.edu',
@@ -140,7 +148,7 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
                   SizedBox(
                     width: double.infinity,
                     child: FilledButton(
-                      onPressed: _sending ? null : _sendResetEmail,
+                      onPressed: _sending ? null : _sendResetCode,
                       child: _sending
                           ? const SizedBox(
                               width: 20,
@@ -150,7 +158,7 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
                                 color: Colors.white,
                               ),
                             )
-                          : const Text('Send reset link'),
+                          : const Text('Send reset code'),
                     ),
                   ),
                 ],
@@ -167,26 +175,12 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('Reset link sent', style: text.titleSmall),
+                    Text('Reset code sent', style: text.titleSmall),
                     const SizedBox(height: 4),
                     Text(
-                      'If an account exists for ${_emailCtrl.text.trim()}, a password reset email is on its way. Check your inbox and spam folder.',
+                      'If an account exists for ${_emailCtrl.text.trim()}, a 6-digit password reset code has been sent. Check your inbox and spam folder.',
                       style: text.bodySmall,
                     ),
-                    if ((repo is DemoRepository &&
-                            repo.lastDemoResetCode != null) ||
-                        (repo is ApiRepository &&
-                            repo.lastDemoResetCode != null)) ...[
-                      const SizedBox(height: AppSpacing.sm),
-                      SelectableText(
-                        'Demo reset code (no SMTP): ${repo is DemoRepository ? repo.lastDemoResetCode : (repo as ApiRepository).lastDemoResetCode}',
-                        style: text.bodySmall?.copyWith(
-                          fontFamily: 'monospace',
-                          fontWeight: FontWeight.w600,
-                          color: AppColors.ink,
-                        ),
-                      ),
-                    ],
                   ],
                 ),
               ),
@@ -209,38 +203,44 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
             const Divider(),
             const SizedBox(height: AppSpacing.sm),
             TextButton(
-              onPressed: () => setState(() => _showCodeForm = !_showCodeForm),
+              onPressed: () => setState(() => _showOtpForm = !_showOtpForm),
               child: Text(
-                _showCodeForm
+                _showOtpForm
                     ? 'Hide reset code form'
                     : 'Already have a reset code? Enter it here',
               ),
             ),
-            if (_showCodeForm) ...[
+            if (_showOtpForm) ...[
               const SizedBox(height: AppSpacing.md),
               Form(
                 key: _confirmFormKey,
                 child: Column(
                   children: [
                     TextFormField(
-                      controller: _codeCtrl,
-                      validator: (v) => (v == null || v.trim().isEmpty)
-                          ? 'Enter the reset code from your email.'
-                          : null,
+                      controller: _otpCtrl,
+                      keyboardType: TextInputType.number,
+                      maxLength: 6,
+                      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                      style: AppTheme.mono(),
+                      validator: AuthValidators.validateOtp,
                       decoration: const InputDecoration(
-                        labelText: 'Reset code',
+                        labelText: '6-digit reset code',
                         prefixIcon: Icon(Icons.key_outlined),
+                        counterText: '',
                       ),
                     ),
                     const SizedBox(height: AppSpacing.md),
                     TextFormField(
                       controller: _newPassCtrl,
                       obscureText: _obscureNew,
-                      validator: AuthValidators.validateNewPassword,
+                      validator: (v) => AuthValidators.validateNewPassword(
+                        v,
+                        email: _emailCtrl.text,
+                      ),
                       decoration: InputDecoration(
                         labelText: 'New password',
                         helperText:
-                            'Min 8 characters with uppercase, lowercase, and a number.',
+                            '10–128 characters with mixed character types.',
                         prefixIcon: const Icon(Icons.lock_outline),
                         suffixIcon: IconButton(
                           icon: Icon(

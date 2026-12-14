@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/models/models.dart';
+import '../../core/network/api_client.dart';
 import '../../core/providers/app_providers.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/formatters.dart';
@@ -16,9 +17,10 @@ class TrackConcernScreen extends ConsumerStatefulWidget {
 
 class _TrackConcernScreenState extends ConsumerState<TrackConcernScreen> {
   final _codeCtrl = TextEditingController();
-  ComplaintItem? _result;
+  ConcernItem? _result;
   bool _loading = false;
   bool _searched = false;
+  String? _error;
 
   @override
   void initState() {
@@ -36,25 +38,45 @@ class _TrackConcernScreenState extends ConsumerState<TrackConcernScreen> {
   }
 
   Future<void> _lookup() async {
-    final code = _codeCtrl.text.trim();
+    final code = _codeCtrl.text.trim().toUpperCase();
     if (code.isEmpty) return;
     setState(() {
       _loading = true;
       _searched = true;
+      _error = null;
     });
     try {
-      final item = await ref.read(repositoryProvider).trackComplaint(code);
-      if (mounted) setState(() => _result = item);
+      final item = await ref.read(appRepositoryProvider).trackConcern(code);
+      if (mounted) {
+        setState(() {
+          _result = item;
+          _error = null;
+        });
+      }
+    } on ApiException catch (e) {
+      if (mounted) {
+        setState(() {
+          _result = null;
+          _error = e.isNotFound ? null : e.message;
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _result = null;
+          _error = 'Could not look up concern. Try again.';
+        });
+      }
     } finally {
       if (mounted) setState(() => _loading = false);
     }
   }
 
-  int _stepIndex(ComplaintStatus s) => switch (s) {
-        ComplaintStatus.submitted => 0,
-        ComplaintStatus.underReview => 1,
-        ComplaintStatus.escalated || ComplaintStatus.forwarded => 2,
-        ComplaintStatus.resolved || ComplaintStatus.dismissed => 3,
+  int _stepIndex(ConcernStatus s) => switch (s) {
+        ConcernStatus.submitted => 0,
+        ConcernStatus.underReview => 1,
+        ConcernStatus.escalated || ConcernStatus.forwarded => 2,
+        ConcernStatus.resolved || ConcernStatus.dismissed => 3,
       };
 
   @override
@@ -69,7 +91,7 @@ class _TrackConcernScreenState extends ConsumerState<TrackConcernScreen> {
           TextField(
             controller: _codeCtrl,
             textCapitalization: TextCapitalization.characters,
-            style: const TextStyle(fontFamily: 'monospace'),
+            style: AppTheme.mono(fontSize: 15),
             decoration: const InputDecoration(
               labelText: 'Tracking code',
               hintText: 'SWE-7K4P-92QX',
@@ -87,6 +109,12 @@ class _TrackConcernScreenState extends ConsumerState<TrackConcernScreen> {
           const SizedBox(height: AppSpacing.xl),
           if (_loading)
             const Center(child: CircularProgressIndicator())
+          else if (_error != null)
+            ErrorRetryView(
+              title: 'Lookup failed',
+              subtitle: _error,
+              onRetry: _lookup,
+            )
           else if (_searched && _result == null)
             const EmptyStateView(
               icon: Icons.search_off,
@@ -97,20 +125,40 @@ class _TrackConcernScreenState extends ConsumerState<TrackConcernScreen> {
             Row(
               children: [
                 Text(
-                  _result!.trackingCode,
-                  style: const TextStyle(
-                    fontFamily: 'monospace',
+                  _result!.trackingHint.isNotEmpty
+                      ? _result!.trackingHint
+                      : _codeCtrl.text.trim().toUpperCase(),
+                  style: AppTheme.mono(
                     fontSize: 16,
                     fontWeight: FontWeight.w700,
                   ),
                 ),
+                const SizedBox(width: 8),
+                if (_result!.isOverdue)
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      border: Border.all(color: AppColors.ink),
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: const Text(
+                      'Overdue',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
                 const Spacer(),
-                ComplaintStatusChip(status: _result!.status),
+                ConcernStatusChip(status: _result!.status),
               ],
             ),
             const SizedBox(height: AppSpacing.xs),
             Text(
-              '${_result!.category} · ${_result!.route == ComplaintRoute.advisor ? 'Faculty Advisor only' : 'Society grievance'} · ${AppFormatters.fullDate(_result!.createdAt)}',
+              '${_result!.category} · ${_result!.route == ConcernRoute.advisor ? 'Faculty Advisor only' : 'Society grievance'} · ${AppFormatters.fullDate(_result!.createdAt)}',
               style: text.bodySmall?.merge(AppTheme.tabular),
             ),
             const SizedBox(height: AppSpacing.lg),
@@ -122,37 +170,65 @@ class _TrackConcernScreenState extends ConsumerState<TrackConcernScreen> {
             const SizedBox(height: AppSpacing.lg),
             const Divider(),
             const SizedBox(height: AppSpacing.lg),
-            Text('Response from handler', style: text.titleMedium),
+            Text('Replies from handlers', style: text.titleMedium),
             const SizedBox(height: AppSpacing.sm),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(AppSpacing.lg),
-              decoration: BoxDecoration(
-                color: AppColors.surface2,
-                borderRadius: BorderRadius.circular(AppRadius.md),
-              ),
-              child: Text(
-                _result!.response.isEmpty
-                    ? 'No response posted yet.'
-                    : _result!.response,
-                style: text.bodyMedium,
-              ),
-            ),
+            if (_result!.replies.isEmpty)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(AppSpacing.lg),
+                decoration: BoxDecoration(
+                  color: AppColors.surface2,
+                  borderRadius: BorderRadius.circular(AppRadius.md),
+                ),
+                child: Text('No reply posted yet.', style: text.bodyMedium),
+              )
+            else
+              for (final reply in _result!.replies) ...[
+                Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.only(bottom: AppSpacing.sm),
+                  padding: const EdgeInsets.all(AppSpacing.lg),
+                  decoration: BoxDecoration(
+                    color: AppColors.surface2,
+                    borderRadius: BorderRadius.circular(AppRadius.md),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Text(
+                            reply.handlerRoleLabel,
+                            style: text.titleSmall,
+                          ),
+                          const Spacer(),
+                          Text(
+                            AppFormatters.fullDate(reply.createdAt),
+                            style: text.bodySmall?.merge(AppTheme.tabular),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: AppSpacing.xs),
+                      Text(reply.message, style: text.bodyMedium),
+                    ],
+                  ),
+                ),
+              ],
           ],
         ],
       ),
     );
   }
 
-  Widget _buildTimeline(ComplaintItem item) {
+  Widget _buildTimeline(ConcernItem item) {
     final current = _stepIndex(item.status);
     final steps = [
       'Submitted',
       'Under review',
-      item.status == ComplaintStatus.forwarded
+      item.status == ConcernStatus.forwarded
           ? 'Forwarded to department'
           : 'Escalated to Faculty Advisor',
-      item.status == ComplaintStatus.dismissed ? 'Dismissed' : 'Resolved',
+      item.status == ConcernStatus.dismissed ? 'Dismissed' : 'Resolved',
     ];
 
     return Column(
@@ -181,7 +257,8 @@ class _TrackConcernScreenState extends ConsumerState<TrackConcernScreen> {
                   style: TextStyle(
                     fontSize: 15,
                     fontWeight: i == current ? FontWeight.w600 : FontWeight.w400,
-                    color: i <= current ? AppColors.ink : AppColors.textSecondary,
+                    color:
+                        i <= current ? AppColors.ink : AppColors.textSecondary,
                   ),
                 ),
               ],

@@ -1,51 +1,422 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/models/models.dart';
+import '../../core/network/api_client.dart';
 import '../../core/providers/app_providers.dart';
 import '../../core/theme/app_theme.dart';
-import '../../core/widgets/common_widgets.dart';
+import '../../core/utils/auth_validators.dart';
+import '../../core/utils/link_launcher.dart';
 
-/// 3-step onboarding (Goal-gradient progress bar at top).
-class OnboardingScreen extends ConsumerStatefulWidget {
+/// Kind-specific onboarding flow (`StudentOnboarding`, `FacultyOnboarding`,
+/// `AlumniOnboarding`). Sends strictly allowed fields per kind to `PUT /api/v1/auth/onboarding`.
+class OnboardingScreen extends ConsumerWidget {
   const OnboardingScreen({super.key});
 
   @override
-  ConsumerState<OnboardingScreen> createState() => _OnboardingScreenState();
+  Widget build(BuildContext context, WidgetRef ref) {
+    final user = ref.watch(authProvider).value;
+    final settings =
+        ref.watch(publicSettingsProvider).value ?? const PublicSettings.defaults();
+
+    if (user == null) {
+      return const Scaffold(body: SizedBox.shrink());
+    }
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Complete your profile'),
+        actions: [
+          TextButton(
+            onPressed: () => ref.read(authProvider.notifier).logout(),
+            child: const Text('Sign out'),
+          ),
+        ],
+      ),
+      body: SafeArea(
+        child: switch (user.kind) {
+          PersonKind.student => StudentOnboarding(user: user),
+          PersonKind.faculty => FacultyOnboarding(user: user),
+          PersonKind.alumni => AlumniOnboarding(user: user, settings: settings),
+        },
+      ),
+    );
+  }
 }
 
-class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
-  int _step = 0; // 0: Role & Info, 1: Alumni/Bio, 2: Social links
-  bool _saving = false;
+Map<String, dynamic> _normalizedLinksMap({
+  required String github,
+  required String linkedin,
+  required String website,
+  required String codeforces,
+}) {
+  final links = SocialLinks(
+    github: LinkLauncher.socialUrl('github', github),
+    linkedin: LinkLauncher.socialUrl('linkedin', linkedin),
+    website: LinkLauncher.socialUrl('website', website),
+    codeforces: LinkLauncher.socialUrl('codeforces', codeforces),
+  );
+  return links.toJson();
+}
 
-  late UserType _type;
-  final _nameCtrl = TextEditingController();
-  final _regCtrl = TextEditingController();
-  String _session = '2022-23';
+List<String> _parseSkills(String raw) {
+  return raw
+      .split(',')
+      .map((s) => s.trim())
+      .where((s) => s.isNotEmpty)
+      .take(5)
+      .toList();
+}
+
+class StudentOnboarding extends ConsumerStatefulWidget {
+  final AppUser user;
+  const StudentOnboarding({super.key, required this.user});
+
+  @override
+  ConsumerState<StudentOnboarding> createState() => _StudentOnboardingState();
+}
+
+class _StudentOnboardingState extends ConsumerState<StudentOnboarding> {
+  final _formKey = GlobalKey<FormState>();
+  late final TextEditingController _nameCtrl;
+  final _bioCtrl = TextEditingController();
+  final _skillsCtrl = TextEditingController();
+  final _photoCtrl = TextEditingController();
+  final _linkedinCtrl = TextEditingController();
+  final _githubCtrl = TextEditingController();
+  final _websiteCtrl = TextEditingController();
+  final _codeforcesCtrl = TextEditingController();
+
+  bool _saving = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _nameCtrl = TextEditingController(text: widget.user.fullName);
+    _bioCtrl.text = widget.user.bio;
+    _skillsCtrl.text = widget.user.skills.join(', ');
+    _photoCtrl.text = widget.user.photoUrl;
+    _linkedinCtrl.text = widget.user.links.linkedin;
+    _githubCtrl.text = widget.user.links.github;
+    _websiteCtrl.text = widget.user.links.website;
+    _codeforcesCtrl.text = widget.user.links.codeforces;
+  }
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _bioCtrl.dispose();
+    _skillsCtrl.dispose();
+    _photoCtrl.dispose();
+    _linkedinCtrl.dispose();
+    _githubCtrl.dispose();
+    _websiteCtrl.dispose();
+    _codeforcesCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (!(_formKey.currentState?.validate() ?? false)) return;
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      final links = _normalizedLinksMap(
+        github: _githubCtrl.text,
+        linkedin: _linkedinCtrl.text,
+        website: _websiteCtrl.text,
+        codeforces: _codeforcesCtrl.text,
+      );
+      final photo = _photoCtrl.text.trim();
+      await ref.read(authProvider.notifier).completeOnboarding({
+        'fullName': _nameCtrl.text.trim(),
+        'bio': _bioCtrl.text.trim(),
+        'skills': _parseSkills(_skillsCtrl.text),
+        'links': links,
+        if (photo.isNotEmpty) 'photoUrl': photo,
+      });
+    } on ApiException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    } catch (_) {
+      if (mounted) {
+        setState(() => _error = 'Could not save onboarding info.');
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    return Form(
+      key: _formKey,
+      child: ListView(
+        padding: const EdgeInsets.all(AppSpacing.lg),
+        children: [
+          Text('Student profile', style: text.headlineMedium),
+          const SizedBox(height: AppSpacing.sm),
+          _ReadOnlyIdentityCard(
+            lines: [
+              'Registration No: ${widget.user.regNo ?? '—'}',
+              'Session: ${widget.user.session ?? '—'}',
+            ],
+          ),
+          const SizedBox(height: AppSpacing.lg),
+          TextFormField(
+            controller: _nameCtrl,
+            textCapitalization: TextCapitalization.words,
+            validator: AuthValidators.validateName,
+            decoration: const InputDecoration(labelText: 'Full name *'),
+          ),
+          const SizedBox(height: AppSpacing.md),
+          TextFormField(
+            controller: _bioCtrl,
+            maxLines: 3,
+            maxLength: 300,
+            decoration: const InputDecoration(
+              labelText: 'Bio (optional)',
+              hintText: 'Tell peers about your interests (Bangla or English)',
+            ),
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          TextFormField(
+            controller: _skillsCtrl,
+            decoration: const InputDecoration(
+              labelText: 'Skills (up to 5, comma-separated)',
+              hintText: 'Flutter, C++, PostgreSQL',
+            ),
+          ),
+          const SizedBox(height: AppSpacing.md),
+          TextFormField(
+            controller: _photoCtrl,
+            validator: AuthValidators.validateOptionalHttpsUrl,
+            decoration: const InputDecoration(
+              labelText: 'Profile photo URL (optional, https://)',
+            ),
+          ),
+          const SizedBox(height: AppSpacing.lg),
+          _SocialLinksSection(
+            linkedinCtrl: _linkedinCtrl,
+            githubCtrl: _githubCtrl,
+            websiteCtrl: _websiteCtrl,
+            codeforcesCtrl: _codeforcesCtrl,
+          ),
+          if (_error != null) ...[
+            const SizedBox(height: AppSpacing.md),
+            _OnboardingError(message: _error!),
+          ],
+          const SizedBox(height: AppSpacing.xl),
+          FilledButton(
+            onPressed: _saving ? null : _submit,
+            child: _saving ? const _SavingSpinner() : const Text('Finish setup'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class FacultyOnboarding extends ConsumerStatefulWidget {
+  final AppUser user;
+  const FacultyOnboarding({super.key, required this.user});
+
+  @override
+  ConsumerState<FacultyOnboarding> createState() => _FacultyOnboardingState();
+}
+
+class _FacultyOnboardingState extends ConsumerState<FacultyOnboarding> {
+  final _formKey = GlobalKey<FormState>();
+  late final TextEditingController _nameCtrl;
+  final _designationCtrl = TextEditingController();
+  final _bioCtrl = TextEditingController();
+  final _skillsCtrl = TextEditingController();
+  final _photoCtrl = TextEditingController();
+  final _linkedinCtrl = TextEditingController();
+  final _githubCtrl = TextEditingController();
+  final _websiteCtrl = TextEditingController();
+  final _codeforcesCtrl = TextEditingController();
+
+  bool _saving = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _nameCtrl = TextEditingController(text: widget.user.fullName);
+    _designationCtrl.text = widget.user.designation;
+    _bioCtrl.text = widget.user.bio;
+    _skillsCtrl.text = widget.user.skills.join(', ');
+    _photoCtrl.text = widget.user.photoUrl;
+    _linkedinCtrl.text = widget.user.links.linkedin;
+    _githubCtrl.text = widget.user.links.github;
+    _websiteCtrl.text = widget.user.links.website;
+    _codeforcesCtrl.text = widget.user.links.codeforces;
+  }
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _designationCtrl.dispose();
+    _bioCtrl.dispose();
+    _skillsCtrl.dispose();
+    _photoCtrl.dispose();
+    _linkedinCtrl.dispose();
+    _githubCtrl.dispose();
+    _websiteCtrl.dispose();
+    _codeforcesCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (!(_formKey.currentState?.validate() ?? false)) return;
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      final links = _normalizedLinksMap(
+        github: _githubCtrl.text,
+        linkedin: _linkedinCtrl.text,
+        website: _websiteCtrl.text,
+        codeforces: _codeforcesCtrl.text,
+      );
+      final photo = _photoCtrl.text.trim();
+      await ref.read(authProvider.notifier).completeOnboarding({
+        'fullName': _nameCtrl.text.trim(),
+        'designation': _designationCtrl.text.trim(),
+        'bio': _bioCtrl.text.trim(),
+        'skills': _parseSkills(_skillsCtrl.text),
+        'links': links,
+        if (photo.isNotEmpty) 'photoUrl': photo,
+      });
+    } on ApiException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    } catch (_) {
+      if (mounted) {
+        setState(() => _error = 'Could not save onboarding info.');
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    return Form(
+      key: _formKey,
+      child: ListView(
+        padding: const EdgeInsets.all(AppSpacing.lg),
+        children: [
+          Text('Faculty profile', style: text.headlineMedium),
+          const SizedBox(height: AppSpacing.sm),
+          _ReadOnlyIdentityCard(
+            lines: [
+              'Department: ${(widget.user.deptCode ?? 'swe').toUpperCase()}',
+              'Email: ${widget.user.email}',
+            ],
+          ),
+          const SizedBox(height: AppSpacing.lg),
+          TextFormField(
+            controller: _nameCtrl,
+            textCapitalization: TextCapitalization.words,
+            validator: AuthValidators.validateName,
+            decoration: const InputDecoration(labelText: 'Full name *'),
+          ),
+          const SizedBox(height: AppSpacing.md),
+          TextFormField(
+            controller: _designationCtrl,
+            textCapitalization: TextCapitalization.words,
+            validator: (v) => (v == null || v.trim().length < 2)
+                ? 'Enter your academic designation.'
+                : null,
+            decoration: const InputDecoration(
+              labelText: 'Designation *',
+              hintText: 'e.g. Associate Professor, Lecturer',
+            ),
+          ),
+          const SizedBox(height: AppSpacing.md),
+          TextFormField(
+            controller: _bioCtrl,
+            maxLines: 3,
+            maxLength: 300,
+            decoration: const InputDecoration(
+              labelText: 'Research & teaching interests (optional)',
+            ),
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          TextFormField(
+            controller: _skillsCtrl,
+            decoration: const InputDecoration(
+              labelText: 'Focus areas (up to 5, comma-separated)',
+              hintText: 'Software Engineering, Distributed Systems, AI',
+            ),
+          ),
+          const SizedBox(height: AppSpacing.md),
+          TextFormField(
+            controller: _photoCtrl,
+            validator: AuthValidators.validateOptionalHttpsUrl,
+            decoration: const InputDecoration(
+              labelText: 'Profile photo URL (optional, https://)',
+            ),
+          ),
+          const SizedBox(height: AppSpacing.lg),
+          _SocialLinksSection(
+            linkedinCtrl: _linkedinCtrl,
+            githubCtrl: _githubCtrl,
+            websiteCtrl: _websiteCtrl,
+            codeforcesCtrl: _codeforcesCtrl,
+          ),
+          if (_error != null) ...[
+            const SizedBox(height: AppSpacing.md),
+            _OnboardingError(message: _error!),
+          ],
+          const SizedBox(height: AppSpacing.xl),
+          FilledButton(
+            onPressed: _saving ? null : _submit,
+            child: _saving ? const _SavingSpinner() : const Text('Finish setup'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class AlumniOnboarding extends ConsumerStatefulWidget {
+  final AppUser user;
+  final PublicSettings settings;
+
+  const AlumniOnboarding({
+    super.key,
+    required this.user,
+    required this.settings,
+  });
+
+  @override
+  ConsumerState<AlumniOnboarding> createState() => _AlumniOnboardingState();
+}
+
+class _AlumniOnboardingState extends ConsumerState<AlumniOnboarding> {
+  final _formKey = GlobalKey<FormState>();
+  late final TextEditingController _nameCtrl;
+  late final TextEditingController _regCtrl;
   final _companyCtrl = TextEditingController();
   final _jobRoleCtrl = TextEditingController();
   final _locationCtrl = TextEditingController();
-  String _domain = 'Software';
-  bool _openToMentor = false;
   final _bioCtrl = TextEditingController();
-
+  final _skillsCtrl = TextEditingController();
+  final _photoCtrl = TextEditingController();
   final _linkedinCtrl = TextEditingController();
   final _githubCtrl = TextEditingController();
-  final _facebookCtrl = TextEditingController();
+  final _websiteCtrl = TextEditingController();
   final _codeforcesCtrl = TextEditingController();
-  final _portfolioCtrl = TextEditingController();
 
-  static const _sessions = [
-    '2024-25',
-    '2023-24',
-    '2022-23',
-    '2021-22',
-    '2020-21',
-    '2019-20',
-    '2018-19',
-    '2017-18',
-    '2016-17',
-    '2015-16',
-  ];
+  String _domain = 'Software';
+  bool _openToMentor = false;
+  bool _saving = false;
+  String? _error;
 
   static const _domains = [
     'Software',
@@ -59,13 +430,22 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   @override
   void initState() {
     super.initState();
-    final user = ref.read(repositoryProvider).currentUser;
-    _type = user?.type ?? UserType.student;
-    _nameCtrl.text = user?.name ?? '';
-    _regCtrl.text = user?.regNo ?? '';
-    if (user != null && _sessions.contains(user.session)) {
-      _session = user.session;
+    _nameCtrl = TextEditingController(text: widget.user.fullName);
+    _regCtrl = TextEditingController(text: widget.user.regNo ?? '');
+    _companyCtrl.text = widget.user.company;
+    _jobRoleCtrl.text = widget.user.jobRole;
+    _locationCtrl.text = widget.user.location;
+    if (_domains.contains(widget.user.domain)) {
+      _domain = widget.user.domain;
     }
+    _openToMentor = widget.user.openToMentor;
+    _bioCtrl.text = widget.user.bio;
+    _skillsCtrl.text = widget.user.skills.join(', ');
+    _photoCtrl.text = widget.user.photoUrl;
+    _linkedinCtrl.text = widget.user.links.linkedin;
+    _githubCtrl.text = widget.user.links.github;
+    _websiteCtrl.text = widget.user.links.website;
+    _codeforcesCtrl.text = widget.user.links.codeforces;
   }
 
   @override
@@ -76,58 +456,51 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     _jobRoleCtrl.dispose();
     _locationCtrl.dispose();
     _bioCtrl.dispose();
+    _skillsCtrl.dispose();
+    _photoCtrl.dispose();
     _linkedinCtrl.dispose();
     _githubCtrl.dispose();
-    _facebookCtrl.dispose();
+    _websiteCtrl.dispose();
     _codeforcesCtrl.dispose();
-    _portfolioCtrl.dispose();
     super.dispose();
   }
 
-  bool get _step0Valid {
-    if (_nameCtrl.text.trim().isEmpty) return false;
-    if (_type == UserType.faculty) return true;
-    return _regCtrl.text.trim().isNotEmpty;
-  }
-
-  Future<void> _finish() async {
-    final user = ref.read(repositoryProvider).currentUser;
-    if (user == null) return;
-    setState(() => _saving = true);
+  Future<void> _submit() async {
+    if (!(_formKey.currentState?.validate() ?? false)) return;
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
     try {
-      final updated = user.copyWith(
-        name: _nameCtrl.text.trim(),
-        regNo: _regCtrl.text.trim(),
-        session: _type == UserType.faculty ? 'Faculty' : _session,
-        type: _type,
-        company: _companyCtrl.text.trim(),
-        jobRole: _jobRoleCtrl.text.trim(),
-        location: _locationCtrl.text.trim(),
-        domain: _type == UserType.alumni ? _domain : '',
-        openToMentor: _type == UserType.alumni && _openToMentor,
-        bio: _bioCtrl.text.trim(),
-        links: SocialLinks(
-          linkedin: _linkedinCtrl.text.trim(),
-          github: _githubCtrl.text.trim(),
-          facebook: _facebookCtrl.text.trim(),
-          codeforces: _codeforcesCtrl.text.trim(),
-          portfolio: _portfolioCtrl.text.trim(),
-        ),
-        onboardingComplete: true,
+      final regNo = _regCtrl.text.trim();
+      final derivedSession = AuthValidators.deriveSessionFromRegNo(regNo);
+      final links = _normalizedLinksMap(
+        github: _githubCtrl.text,
+        linkedin: _linkedinCtrl.text,
+        website: _websiteCtrl.text,
+        codeforces: _codeforcesCtrl.text,
       );
-      await ref.read(repositoryProvider).completeOnboarding(updated);
-    } on AuthFailure catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(e.message)));
-      }
+      final photo = _photoCtrl.text.trim();
+
+      await ref.read(authProvider.notifier).completeOnboarding({
+        'fullName': _nameCtrl.text.trim(),
+        'regNo': regNo,
+        if (derivedSession != null) 'session': derivedSession,
+        'company': _companyCtrl.text.trim(),
+        'jobRole': _jobRoleCtrl.text.trim(),
+        'location': _locationCtrl.text.trim(),
+        'domain': _domain,
+        'openToMentor': _openToMentor,
+        'bio': _bioCtrl.text.trim(),
+        'skills': _parseSkills(_skillsCtrl.text),
+        'links': links,
+        if (photo.isNotEmpty) 'photoUrl': photo,
+      });
+    } on ApiException catch (e) {
+      if (mounted) setState(() => _error = e.message);
     } catch (_) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Could not save onboarding info. Please try again.'),
-          ),
-        );
+        setState(() => _error = 'Could not save onboarding info.');
       }
     } finally {
       if (mounted) setState(() => _saving = false);
@@ -137,154 +510,55 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   @override
   Widget build(BuildContext context) {
     final text = Theme.of(context).textTheme;
-    final progress = (_step + 1) / 3;
+    final derivedSession = AuthValidators.deriveSessionFromRegNo(_regCtrl.text);
 
-    return Scaffold(
-      appBar: AppBar(
-        title: Text('Step ${_step + 1} of 3', style: text.titleMedium),
-        leading: _step > 0
-            ? IconButton(
-                icon: const Icon(Icons.arrow_back),
-                onPressed: () => setState(() => _step--),
-              )
-            : null,
-        actions: [
-          if (_step == 2)
-            TextButton(
-              onPressed: _saving ? null : _finish,
-              child: const Text('Skip'),
-            ),
-        ],
-        bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(3),
-          child: LinearProgressIndicator(
-            value: progress,
-            minHeight: 3,
-            backgroundColor: AppColors.surface2,
-            valueColor: const AlwaysStoppedAnimation(AppColors.primary),
+    return Form(
+      key: _formKey,
+      child: ListView(
+        padding: const EdgeInsets.all(AppSpacing.lg),
+        children: [
+          Text('Alumni profile', style: text.headlineMedium),
+          const SizedBox(height: AppSpacing.xs),
+          Text(
+            'Society moderators verify alumni accounts using your SWE registration number.',
+            style: text.bodySmall,
           ),
-        ),
-      ),
-      body: SafeArea(
-        child: Column(
-          children: [
-            Expanded(
-              child: ListView(
-                padding: const EdgeInsets.all(AppSpacing.lg),
-                children: [
-                  if (_step == 0) ..._buildStep0(text),
-                  if (_step == 1) ..._buildStep1(text),
-                  if (_step == 2) ..._buildStep2(text),
-                ],
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.all(AppSpacing.lg),
-              child: SizedBox(
-                width: double.infinity,
-                child: FilledButton(
-                  onPressed: _saving
-                      ? null
-                      : () {
-                          if (_step == 0) {
-                            if (!_step0Valid) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
-                                  content: Text(
-                                      'Enter your name and registration number.'),
-                                ),
-                              );
-                              return;
-                            }
-                            setState(() => _step = 1);
-                          } else if (_step == 1) {
-                            setState(() => _step = 2);
-                          } else {
-                            _finish();
-                          }
-                        },
-                  child: Text(_step < 2 ? 'Next' : 'Finish'),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  List<Widget> _buildStep0(TextTheme text) => [
-        Text('Basic info', style: text.headlineMedium),
-        const SizedBox(height: AppSpacing.lg),
-        SegmentedBar<UserType>(
-          items: const [
-            (UserType.student, 'Student'),
-            (UserType.alumni, 'Alumnus'),
-            (UserType.faculty, 'Faculty'),
-          ],
-          selected: _type,
-          onChanged: (v) => setState(() => _type = v),
-        ),
-        const SizedBox(height: AppSpacing.lg),
-        TextField(
-          controller: _nameCtrl,
-          textCapitalization: TextCapitalization.words,
-          decoration: const InputDecoration(labelText: 'Full name'),
-        ),
-        if (_type != UserType.faculty) ...[
+          const SizedBox(height: AppSpacing.lg),
+          TextFormField(
+            controller: _nameCtrl,
+            textCapitalization: TextCapitalization.words,
+            validator: AuthValidators.validateName,
+            decoration: const InputDecoration(labelText: 'Full name *'),
+          ),
           const SizedBox(height: AppSpacing.md),
-          TextField(
+          TextFormField(
             controller: _regCtrl,
             keyboardType: TextInputType.number,
             style: AppTheme.tabular,
-            decoration: const InputDecoration(
-              labelText: 'Registration number',
-              hintText: 'e.g. 2022831042',
+            onChanged: (_) => setState(() {}),
+            validator: (v) => AuthValidators.validateRegNo(v, widget.settings),
+            decoration: InputDecoration(
+              labelText: 'SWE Registration number *',
+              hintText: 'e.g. 2018${widget.settings.studentDeptCode}042',
+              helperText: derivedSession != null
+                  ? 'Derived batch: $derivedSession'
+                  : '10-digit SUST SWE registration number',
             ),
           ),
           const SizedBox(height: AppSpacing.md),
-          DropdownButtonFormField<String>(
-            initialValue: _session,
-            decoration: const InputDecoration(labelText: 'Session / Batch'),
-            items: _sessions
-                .map((s) => DropdownMenuItem(value: s, child: Text(s)))
-                .toList(),
-            onChanged: (v) {
-              if (v != null) setState(() => _session = v);
-            },
-          ),
-        ] else ...[
-          const SizedBox(height: AppSpacing.md),
-          TextField(
-            controller: _jobRoleCtrl,
-            decoration: const InputDecoration(
-              labelText: 'Designation',
-              hintText: 'e.g. Associate Professor, Lecturer',
-            ),
-          ),
-        ],
-      ];
-
-  List<Widget> _buildStep1(TextTheme text) => [
-        Text(
-          _type == UserType.alumni ? 'Alumni details' : 'About you',
-          style: text.headlineMedium,
-        ),
-        const SizedBox(height: AppSpacing.lg),
-        if (_type == UserType.alumni) ...[
-          TextField(
+          TextFormField(
             controller: _companyCtrl,
             decoration: const InputDecoration(
               labelText: 'Current company / organization',
             ),
           ),
           const SizedBox(height: AppSpacing.md),
-          TextField(
+          TextFormField(
             controller: _jobRoleCtrl,
-            decoration: const InputDecoration(labelText: 'Role'),
+            decoration: const InputDecoration(labelText: 'Job role'),
           ),
           const SizedBox(height: AppSpacing.md),
-          TextField(
+          TextFormField(
             controller: _locationCtrl,
             decoration: const InputDecoration(
               labelText: 'Location',
@@ -312,76 +586,183 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
             onChanged: (v) => setState(() => _openToMentor = v),
           ),
           const SizedBox(height: AppSpacing.md),
-          Container(
-            padding: const EdgeInsets.all(AppSpacing.md),
-            decoration: BoxDecoration(
-              color: AppColors.surface2,
-              borderRadius: BorderRadius.circular(AppRadius.sm),
-            ),
-            child: Text(
-              'A society admin verifies alumni accounts using your registration number and session.',
-              style: text.bodySmall,
+          TextFormField(
+            controller: _bioCtrl,
+            maxLines: 3,
+            maxLength: 300,
+            decoration: const InputDecoration(labelText: 'Bio (optional)'),
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          TextFormField(
+            controller: _skillsCtrl,
+            decoration: const InputDecoration(
+              labelText: 'Skills (up to 5, comma-separated)',
+              hintText: 'Go, Kubernetes, PostgreSQL',
             ),
           ),
           const SizedBox(height: AppSpacing.md),
-        ],
-        TextField(
-          controller: _bioCtrl,
-          maxLines: 3,
-          maxLength: 160,
-          decoration: const InputDecoration(
-            labelText: 'One-line bio (optional)',
-            hintText: 'Bangla or English',
+          TextFormField(
+            controller: _photoCtrl,
+            validator: AuthValidators.validateOptionalHttpsUrl,
+            decoration: const InputDecoration(
+              labelText: 'Profile photo URL (optional, https://)',
+            ),
           ),
-        ),
-      ];
+          const SizedBox(height: AppSpacing.lg),
+          _SocialLinksSection(
+            linkedinCtrl: _linkedinCtrl,
+            githubCtrl: _githubCtrl,
+            websiteCtrl: _websiteCtrl,
+            codeforcesCtrl: _codeforcesCtrl,
+          ),
+          if (_error != null) ...[
+            const SizedBox(height: AppSpacing.md),
+            _OnboardingError(message: _error!),
+          ],
+          const SizedBox(height: AppSpacing.xl),
+          FilledButton(
+            onPressed: _saving ? null : _submit,
+            child: _saving
+                ? const _SavingSpinner()
+                : const Text('Submit for approval'),
+          ),
+        ],
+      ),
+    );
+  }
+}
 
-  List<Widget> _buildStep2(TextTheme text) => [
-        Text('Social links', style: text.headlineMedium),
-        const SizedBox(height: AppSpacing.xs),
+class _ReadOnlyIdentityCard extends StatelessWidget {
+  final List<String> lines;
+  const _ReadOnlyIdentityCard({required this.lines});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(AppSpacing.md),
+      decoration: BoxDecoration(
+        color: AppColors.surface2,
+        borderRadius: BorderRadius.circular(AppRadius.sm),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: lines
+            .map(
+              (line) => Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2),
+                child: Text(
+                  line,
+                  style: Theme.of(context)
+                      .textTheme
+                      .bodySmall
+                      ?.copyWith(color: AppColors.ink, fontWeight: FontWeight.w600)
+                      .merge(AppTheme.tabular),
+                ),
+              ),
+            )
+            .toList(),
+      ),
+    );
+  }
+}
+
+class _SocialLinksSection extends StatelessWidget {
+  final TextEditingController linkedinCtrl;
+  final TextEditingController githubCtrl;
+  final TextEditingController websiteCtrl;
+  final TextEditingController codeforcesCtrl;
+
+  const _SocialLinksSection({
+    required this.linkedinCtrl,
+    required this.githubCtrl,
+    required this.websiteCtrl,
+    required this.codeforcesCtrl,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('Social links (optional)', style: text.titleMedium),
+        const SizedBox(height: 4),
         Text(
-          'Shown to connections in "Connect everywhere". All optional.',
+          'Shown to connections. Enter a handle or full https:// URL.',
           style: text.bodySmall,
         ),
-        const SizedBox(height: AppSpacing.lg),
-        TextField(
-          controller: _linkedinCtrl,
+        const SizedBox(height: AppSpacing.md),
+        TextFormField(
+          controller: linkedinCtrl,
           decoration: const InputDecoration(
-            labelText: 'LinkedIn username or URL',
+            labelText: 'LinkedIn',
             prefixIcon: Icon(Icons.work_outline),
           ),
         ),
-        const SizedBox(height: AppSpacing.md),
-        TextField(
-          controller: _githubCtrl,
+        const SizedBox(height: AppSpacing.sm),
+        TextFormField(
+          controller: githubCtrl,
           decoration: const InputDecoration(
-            labelText: 'GitHub username or URL',
+            labelText: 'GitHub',
             prefixIcon: Icon(Icons.code),
           ),
         ),
-        const SizedBox(height: AppSpacing.md),
-        TextField(
-          controller: _facebookCtrl,
-          decoration: const InputDecoration(
-            labelText: 'Facebook username or URL',
-            prefixIcon: Icon(Icons.public),
-          ),
-        ),
-        const SizedBox(height: AppSpacing.md),
-        TextField(
-          controller: _codeforcesCtrl,
+        const SizedBox(height: AppSpacing.sm),
+        TextFormField(
+          controller: codeforcesCtrl,
           decoration: const InputDecoration(
             labelText: 'Codeforces handle',
             prefixIcon: Icon(Icons.terminal),
           ),
         ),
-        const SizedBox(height: AppSpacing.md),
-        TextField(
-          controller: _portfolioCtrl,
+        const SizedBox(height: AppSpacing.sm),
+        TextFormField(
+          controller: websiteCtrl,
           decoration: const InputDecoration(
-            labelText: 'Portfolio website',
+            labelText: 'Portfolio / Website',
             prefixIcon: Icon(Icons.link),
           ),
         ),
-      ];
+      ],
+    );
+  }
+}
+
+class _OnboardingError extends StatelessWidget {
+  final String message;
+  const _OnboardingError({required this.message});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(AppSpacing.md),
+      decoration: BoxDecoration(
+        color: AppColors.pendingBg,
+        borderRadius: BorderRadius.circular(AppRadius.sm),
+      ),
+      child: Text(
+        message,
+        style: Theme.of(context)
+            .textTheme
+            .bodySmall
+            ?.copyWith(color: AppColors.pendingText),
+      ),
+    );
+  }
+}
+
+class _SavingSpinner extends StatelessWidget {
+  const _SavingSpinner();
+
+  @override
+  Widget build(BuildContext context) {
+    return const SizedBox(
+      width: 20,
+      height: 20,
+      child: CircularProgressIndicator(
+        strokeWidth: 2,
+        color: Colors.white,
+      ),
+    );
+  }
 }

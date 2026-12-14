@@ -3,213 +3,199 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:sust_swe_society/app.dart';
-import 'package:sust_swe_society/core/data/demo_repository.dart';
 import 'package:sust_swe_society/core/models/models.dart';
-import 'package:sust_swe_society/core/providers/app_providers.dart';
 import 'package:sust_swe_society/core/router/app_router.dart';
 import 'package:sust_swe_society/core/utils/auth_validators.dart';
+import 'helpers/mock_api_client.dart';
 
 void main() {
   setUpAll(() {
     GoogleFonts.config.allowRuntimeFetching = false;
   });
 
-  group('AuthValidators', () {
-    test('enforces email format and strong password policy', () {
-      expect(AuthValidators.validateEmail(''), isNotNull);
-      expect(AuthValidators.validateEmail('not-an-email'), isNotNull);
-      expect(AuthValidators.validateEmail('student@student.sust.edu'), isNull);
+  group('AuthValidators (Section 3.4 mirror)', () {
+    test('classifies student, faculty, and alumni emails strictly', () {
+      final student = AuthValidators.classifyEmail('2023831042@student.sust.edu');
+      expect(student.isValid, isTrue);
+      expect(student.kind, PersonKind.student);
+      expect(student.regNo, '2023831042');
+      expect(student.session, '2023-24');
 
-      expect(AuthValidators.validateNewPassword('short1A'), isNotNull);
-      expect(AuthValidators.validateNewPassword('alllowercase1'), isNotNull);
-      expect(AuthValidators.validateNewPassword('ALLUPPERCASE1'), isNotNull);
-      expect(AuthValidators.validateNewPassword('NoNumbersHere'), isNotNull);
-      expect(AuthValidators.validateNewPassword('StrongPass1'), isNull);
+      expect(
+        AuthValidators.classifyEmail('2023831000@student.sust.edu').isValid,
+        isFalse,
+      );
+      expect(
+        AuthValidators.classifyEmail('2023331042@student.sust.edu').isValid,
+        isFalse,
+      );
+      expect(
+        AuthValidators.classifyEmail('2023831042+tag@student.sust.edu').isValid,
+        isFalse,
+      );
+
+      final faculty = AuthValidators.classifyEmail('john.doe-iict@sust.edu');
+      expect(faculty.isValid, isTrue);
+      expect(faculty.kind, PersonKind.faculty);
+      expect(faculty.deptCode, 'iict');
+
+      expect(
+        AuthValidators.classifyEmail('bad-phy@sust.edu').isValid,
+        isFalse,
+      );
+      expect(
+        AuthValidators.classifyEmail('user@sust.edu').isValid,
+        isFalse,
+      );
+
+      final alumni = AuthValidators.classifyEmail('farhana.dev@gmail.com');
+      expect(alumni.isValid, isTrue);
+      expect(alumni.kind, PersonKind.alumni);
+    });
+
+    test('enforces 10..128 character password policy', () {
+      expect(AuthValidators.validateNewPassword('Short1!'), isNotNull);
+      expect(AuthValidators.validateNewPassword('password123'), isNotNull);
+      expect(
+        AuthValidators.validateNewPassword('ValidPass#2026!',
+            email: '2023831042@student.sust.edu', name: 'Nadia Islam'),
+        isNull,
+      );
     });
   });
 
-  group('Authentication workflows (repository)', () {
-    test('registration -> email verification -> onboarding -> login -> logout',
-        () async {
-      final repo = DemoRepository(startSignedIn: false);
-
-      // 1. Register new student
-      final created = await repo.registerWithEmailPassword(
-        name: 'Tasnim Akter',
-        email: 'tasnim@student.sust.edu',
-        password: 'Password123',
-        type: UserType.student,
-      );
-      expect(created, isNotNull);
-      expect(created!.emailVerified, isFalse);
-      expect(created.onboardingComplete, isFalse);
-      expect(created.approved, isTrue);
-
-      // Duplicate registration rejected
-      expect(
-        () => repo.registerWithEmailPassword(
-          name: 'Tasnim Duplicate',
-          email: 'tasnim@student.sust.edu',
-          password: 'Password123',
-          type: UserType.student,
-        ),
-        throwsA(isA<AuthFailure>()),
-      );
-
-      // 2. Unverified check returns false
-      expect(await repo.reloadAndCheckEmailVerified(), isFalse);
-
-      // Simulate user clicking verification link
-      repo.markDemoEmailVerified('tasnim@student.sust.edu');
-      expect(await repo.reloadAndCheckEmailVerified(), isTrue);
-      expect(repo.currentUser!.emailVerified, isTrue);
-
-      // 3. Complete onboarding
-      await repo.completeOnboarding(
-        repo.currentUser!.copyWith(regNo: '2022831099', session: '2022-23'),
-      );
-      expect(repo.currentUser!.onboardingComplete, isTrue);
-
-      // 4. Logout clears session
-      await repo.signOut();
-      expect(repo.currentUser, isNull);
-
-      // 5. Wrong password rejected
-      expect(
-        () => repo.signInWithEmailPassword(
-          email: 'tasnim@student.sust.edu',
-          password: 'WrongPassword1',
-        ),
-        throwsA(isA<AuthFailure>()),
-      );
-
-      // 6. Valid login succeeds
-      final loggedIn = await repo.signInWithEmailPassword(
-        email: 'tasnim@student.sust.edu',
-        password: 'Password123',
-      );
-      expect(loggedIn, isNotNull);
-      expect(loggedIn!.email, 'tasnim@student.sust.edu');
-      expect(loggedIn.emailVerified, isTrue);
-    });
-
-    test('forgot password, password reset, and in-app change password',
-        () async {
-      final repo = DemoRepository(startSignedIn: false);
-      await repo.registerWithEmailPassword(
-        name: 'Reset Tester',
-        email: 'reset@student.sust.edu',
-        password: 'OldPassword1',
-        type: UserType.student,
-      );
-      repo.markDemoEmailVerified('reset@student.sust.edu');
-      await repo.signOut();
-
-      // Send reset email
-      await repo.sendPasswordResetEmail('reset@student.sust.edu');
-      final code = repo.lastDemoResetCode;
-      expect(code, isNotNull);
-
-      // Invalid code rejected
-      expect(
-        () => repo.confirmPasswordReset(
-          code: 'INVALID-CODE',
-          newPassword: 'NewPassword2',
-        ),
-        throwsA(isA<AuthFailure>()),
-      );
-
-      // Valid code resets password
-      await repo.confirmPasswordReset(
-        code: code!,
-        newPassword: 'NewPassword2',
-      );
-
-      // Old password fails; new password succeeds
-      expect(
-        () => repo.signInWithEmailPassword(
-          email: 'reset@student.sust.edu',
-          password: 'OldPassword1',
-        ),
-        throwsA(isA<AuthFailure>()),
-      );
-      final signedIn = await repo.signInWithEmailPassword(
-        email: 'reset@student.sust.edu',
-        password: 'NewPassword2',
-      );
-      expect(signedIn, isNotNull);
-
-      // Change password requires correct current password
-      expect(
-        () => repo.changePassword(
-          currentPassword: 'WrongCurrent1',
-          newPassword: 'UpdatedPass3',
-        ),
-        throwsA(isA<AuthFailure>()),
-      );
-      await repo.changePassword(
-        currentPassword: 'NewPassword2',
-        newPassword: 'UpdatedPass3',
-      );
-
-      await repo.signOut();
-      final reSignedIn = await repo.signInWithEmailPassword(
-        email: 'reset@student.sust.edu',
-        password: 'UpdatedPass3',
-      );
-      expect(reSignedIn, isNotNull);
-    });
-  });
-
-  group('Protected screens & RBAC routing', () {
-    testWidgets('unverified user is gated at VerifyEmailScreen until verified',
+  group('Unified AuthScreen, VerifyOtpScreen & Kind-Specific Onboarding', () {
+    testWidgets('Student signup -> OTP verification -> StudentOnboarding -> Feed',
         (tester) async {
-      final repo = DemoRepository(startSignedIn: false);
+      final server = MockApiServer();
+
       await tester.pumpWidget(
         ProviderScope(
-          overrides: [repositoryProvider.overrideWithValue(repo)],
+          overrides: server.providerOverrides(),
           child: const SustSweSocietyApp(),
         ),
       );
       await tester.pumpAndSettle();
 
-      // Open registration screen
-      await tester.tap(find.text('Create account'));
+      // Unified AuthScreen email step
+      expect(find.text('Your department, in one place'), findsOneWidget);
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Email address'),
+        '2023831042@student.sust.edu',
+      );
+      await tester.tap(find.widgetWithText(FilledButton, 'Continue'));
       await tester.pumpAndSettle();
 
-      // Fill registration form
+      // Dynamic transition to signup step
+      expect(find.text('Create your account'), findsOneWidget);
       await tester.enterText(
-          find.widgetWithText(TextFormField, 'Full name'), 'Nihal Test');
+        find.widgetWithText(TextFormField, 'Full name'),
+        'Tariq Mahmud',
+      );
       await tester.enterText(
-          find.widgetWithText(TextFormField, 'Email address'),
-          'nihal@student.sust.edu');
+        find.widgetWithText(TextFormField, 'Password'),
+        'StrongPass#2026',
+      );
       await tester.enterText(
-          find.widgetWithText(TextFormField, 'Password'), 'SecurePass1');
-      await tester.enterText(
-          find.widgetWithText(TextFormField, 'Confirm password'), 'SecurePass1');
-
+        find.widgetWithText(TextFormField, 'Confirm password'),
+        'StrongPass#2026',
+      );
+      await tester.drag(
+        find.byType(SingleChildScrollView),
+        const Offset(0, -250),
+      );
+      await tester.pumpAndSettle();
       await tester.tap(find.widgetWithText(FilledButton, 'Create account'));
       await tester.pumpAndSettle();
 
-      // Gated at VerifyEmailScreen
-      expect(find.text('Check your inbox'), findsOneWidget);
-      expect(find.text("I've verified my email"), findsOneWidget);
-
-      // Simulate email verification -> advances to Onboarding
-      await tester.tap(find.text('Preview mode: simulate email verified'));
+      // Gated at VerifyOtpScreen
+      expect(find.text('Enter verification code'), findsOneWidget);
+      await tester.enterText(
+        find.widgetWithText(TextFormField, '6-digit code'),
+        '123456',
+      );
+      await tester.tap(find.widgetWithText(FilledButton, 'Verify email'));
       await tester.pumpAndSettle();
-      expect(find.text('Basic info'), findsOneWidget);
+
+      // StudentOnboarding
+      expect(find.text('Student profile'), findsOneWidget);
+      expect(find.textContaining('2023831042'), findsWidgets);
+      await tester.drag(find.byType(ListView), const Offset(0, -500));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Finish setup'));
+      await tester.pumpAndSettle();
+
+      // Entered active 5-tab app shell
+      expect(find.text('Feed'), findsOneWidget);
     });
 
-    testWidgets('regular student cannot access /admin route (RBAC redirect)',
+    testWidgets('Faculty signup -> OTP -> FacultyOnboarding -> Feed',
         (tester) async {
-      final repo = DemoRepository(startSignedIn: true);
-      await repo.switchDemoRole(UserRole.user, isMember: true);
+      final server = MockApiServer();
 
-      late ProviderContainer container;
       await tester.pumpWidget(
         ProviderScope(
-          overrides: [repositoryProvider.overrideWithValue(repo)],
+          overrides: server.providerOverrides(),
+          child: const SustSweSocietyApp(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Email address'),
+        'amina-iict@sust.edu',
+      );
+      await tester.tap(find.widgetWithText(FilledButton, 'Continue'));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Full name'),
+        'Amina Rahman',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Password'),
+        'FacultyPass#2026',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Confirm password'),
+        'FacultyPass#2026',
+      );
+      await tester.drag(
+        find.byType(SingleChildScrollView),
+        const Offset(0, -250),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Create account'));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.widgetWithText(TextFormField, '6-digit code'),
+        '123456',
+      );
+      await tester.tap(find.widgetWithText(FilledButton, 'Verify email'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Faculty profile'), findsOneWidget);
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Designation *'),
+        'Lecturer',
+      );
+      await tester.drag(find.byType(ListView), const Offset(0, -500));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Finish setup'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Feed'), findsOneWidget);
+    });
+
+    testWidgets('Existing user login and RBAC /admin redirect for non-committee',
+        (tester) async {
+      final server = MockApiServer();
+      late ProviderContainer container;
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: server.providerOverrides(),
           child: Consumer(
             builder: (context, ref, _) {
               container = ProviderScope.containerOf(context);
@@ -220,11 +206,25 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Attempt to navigate directly to /admin
-      container.read(appRouterProvider).go('/admin');
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Email address'),
+        '2023831015@student.sust.edu',
+      );
+      await tester.tap(find.widgetWithText(FilledButton, 'Continue'));
       await tester.pumpAndSettle();
 
-      // Redirected back to Feed (Admin console not accessible)
+      expect(find.text('Welcome back'), findsOneWidget);
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Password'),
+        'Password123!',
+      );
+      await tester.tap(find.widgetWithText(FilledButton, 'Sign in'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Feed'), findsOneWidget);
+
+      container.read(appRouterProvider).go('/admin');
+      await tester.pumpAndSettle();
       expect(find.text('Admin console'), findsNothing);
       expect(find.text('Feed'), findsOneWidget);
     });

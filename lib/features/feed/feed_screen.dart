@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../core/models/models.dart';
+import '../../core/network/api_client.dart';
 import '../../core/providers/app_providers.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/formatters.dart';
@@ -22,17 +23,72 @@ class FeedScreen extends ConsumerStatefulWidget {
 
 class _FeedScreenState extends ConsumerState<FeedScreen> {
   _FeedFilter _filter = _FeedFilter.all;
+  final List<PostItem> _extraPosts = [];
+  String? _extraCursor;
+  bool _extraHasMore = false;
+  bool _hasLoadedExtra = false;
+  bool _loadingMore = false;
+
+  void _resetPagination() {
+    _extraPosts.clear();
+    _extraCursor = null;
+    _extraHasMore = false;
+    _hasLoadedExtra = false;
+  }
+
+  Future<void> _refresh() async {
+    _resetPagination();
+    ref.invalidate(livePostsProvider(_filter.name));
+    await ref.read(livePostsProvider(_filter.name).future);
+  }
+
+  Future<void> _loadMore(CursorPage<PostItem> initialPage) async {
+    if (_loadingMore) return;
+    final cursor = _hasLoadedExtra ? _extraCursor : initialPage.nextCursor;
+    final hasMore = _hasLoadedExtra ? _extraHasMore : initialPage.hasMore;
+    if (!hasMore || cursor == null) return;
+
+    setState(() => _loadingMore = true);
+    try {
+      final next = await ref.read(appRepositoryProvider).listPosts(
+            filter: _filter.name,
+            cursor: cursor,
+          );
+      if (!mounted) return;
+      setState(() {
+        _extraPosts.addAll(next.items);
+        _extraCursor = next.nextCursor;
+        _extraHasMore = next.hasMore;
+        _hasLoadedExtra = true;
+      });
+    } on ApiException catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.message)));
+      }
+    } finally {
+      if (mounted) setState(() => _loadingMore = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    final user = ref.watch(currentUserProvider).value;
-    final postsAsync = ref.watch(livePostsProvider);
+    ref.listen<bool>(appResumedProvider, (prev, next) {
+      if (prev == false && next == true) {
+        _resetPagination();
+        ref.invalidate(livePostsProvider(_filter.name));
+      }
+    });
+
+    final user = ref.watch(authProvider).value;
+    final postsAsync = ref.watch(livePostsProvider(_filter.name));
 
     return Scaffold(
       backgroundColor: AppColors.surface,
       appBar: AppBar(
         title: const SweWordmark(height: 21),
         actions: [
+          if (user != null) const NotificationBellButton(),
           if (user != null)
             IconButton(
               tooltip: 'My posts',
@@ -57,52 +113,103 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
                 (_FeedFilter.students, 'Students'),
               ],
               selected: _filter,
-              onChanged: (f) => setState(() => _filter = f),
+              onChanged: (f) {
+                setState(() {
+                  _filter = f;
+                  _resetPagination();
+                });
+              },
             ),
           ),
           const Divider(),
           Expanded(
             child: postsAsync.when(
               loading: () => const SkeletonList(),
-              error: (_, _) => EmptyStateView(
-                icon: Icons.wifi_off_outlined,
+              error: (err, _) => ErrorRetryView(
                 title: "Couldn't load feed",
-                subtitle: 'Check your connection and try again.',
-                actionLabel: 'Retry',
-                onAction: () => ref.invalidate(livePostsProvider),
+                subtitle: err is ApiException
+                    ? err.message
+                    : 'Check your connection and try again.',
+                onRetry: () {
+                  _resetPagination();
+                  ref.invalidate(livePostsProvider(_filter.name));
+                },
               ),
-              data: (allPosts) {
-                final posts = allPosts.where((p) {
-                  return switch (_filter) {
-                    _FeedFilter.all => true,
-                    _FeedFilter.society => p.asSociety,
-                    _FeedFilter.students => !p.asSociety,
-                  };
-                }).toList();
+              data: (page) {
+                final posts = [
+                  ...page.items,
+                  ..._extraPosts,
+                ];
+                final hasMore =
+                    _hasLoadedExtra ? _extraHasMore : page.hasMore;
 
                 if (posts.isEmpty) {
-                  return EmptyStateView(
-                    icon: Icons.article_outlined,
-                    title: 'No posts yet',
-                    actionLabel: user != null ? 'Create the first post' : null,
-                    onAction: user != null
-                        ? () => showCreatePostSheet(context, user)
-                        : null,
+                  return RefreshIndicator(
+                    color: AppColors.primary,
+                    onRefresh: _refresh,
+                    child: ListView(
+                      physics: const AlwaysScrollableScrollPhysics(),
+                      children: [
+                        SizedBox(
+                          height: MediaQuery.of(context).size.height * 0.55,
+                          child: EmptyStateView(
+                            icon: Icons.article_outlined,
+                            title: 'No posts yet',
+                            subtitle: _filter == _FeedFilter.all
+                                ? 'Society announcements and member updates will appear here.'
+                                : 'Nothing in this filter yet.',
+                            actionLabel: user != null && user.canPost
+                                ? 'Create post'
+                                : null,
+                            onAction: user != null && user.canPost
+                                ? () => showCreatePostSheet(context, ref, user)
+                                : null,
+                          ),
+                        ),
+                      ],
+                    ),
                   );
                 }
 
                 return RefreshIndicator(
                   color: AppColors.primary,
-                  onRefresh: () async => ref.invalidate(livePostsProvider),
+                  onRefresh: _refresh,
                   child: ListView.separated(
-                    itemCount: posts.length,
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    itemCount: posts.length + (hasMore ? 1 : 0),
                     separatorBuilder: (_, _) => const Divider(),
-                    itemBuilder: (_, idx) => PostRow(
-                      post: posts[idx],
-                      currentUser: user,
-                      onOpenDetail: () =>
-                          context.push('/feed/post/${posts[idx].id}'),
-                    ),
+                    itemBuilder: (_, idx) {
+                      if (idx >= posts.length) {
+                        return Padding(
+                          padding: const EdgeInsets.all(AppSpacing.lg),
+                          child: Center(
+                            child: _loadingMore
+                                ? const SizedBox(
+                                    width: 24,
+                                    height: 24,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : OutlinedButton(
+                                    onPressed: () => _loadMore(page),
+                                    child: const Text('Load more'),
+                                  ),
+                          ),
+                        );
+                      }
+                      final post = posts[idx];
+                      return PostRow(
+                        post: post,
+                        currentUser: user,
+                        onOpenDetail: () =>
+                            context.push('/feed/post/${post.id}'),
+                        onChanged: () {
+                          _resetPagination();
+                          ref.invalidate(livePostsProvider(_filter.name));
+                        },
+                      );
+                    },
                   ),
                 );
               },
@@ -115,7 +222,7 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
           : Semantics(
               label: 'Create post',
               child: FloatingActionButton(
-                onPressed: () => showCreatePostSheet(context, user),
+                onPressed: () => showCreatePostSheet(context, ref, user),
                 tooltip: 'Create post',
                 child: const Icon(Icons.add),
               ),
@@ -128,6 +235,7 @@ class PostRow extends ConsumerWidget {
   final PostItem post;
   final AppUser? currentUser;
   final VoidCallback? onOpenDetail;
+  final VoidCallback? onChanged;
   final bool expanded;
 
   const PostRow({
@@ -135,6 +243,7 @@ class PostRow extends ConsumerWidget {
     required this.post,
     required this.currentUser,
     this.onOpenDetail,
+    this.onChanged,
     this.expanded = false,
   });
 
@@ -185,12 +294,11 @@ class PostRow extends ConsumerWidget {
         ),
       ),
     );
-    if (confirmed != null) {
-      await ref.read(repositoryProvider).submitReport(
-            targetPath: 'posts/${post.id}',
-            targetPreview: post.text.length > 80
-                ? '${post.text.substring(0, 80)}…'
-                : post.text,
+    if (confirmed == null) return;
+    try {
+      await ref.read(appRepositoryProvider).submitReport(
+            targetType: ReportTargetType.post,
+            targetId: post.id,
             reason: confirmed,
           );
       if (context.mounted) {
@@ -198,13 +306,61 @@ class PostRow extends ConsumerWidget {
           const SnackBar(content: Text('Report sent to moderators')),
         );
       }
+    } on ApiException catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.message)));
+      }
+    }
+  }
+
+  Future<void> _react(
+    BuildContext context,
+    WidgetRef ref,
+    ReactionType? type,
+  ) async {
+    try {
+      await ref.read(appRepositoryProvider).toggleReaction(post.id, type);
+      ref.invalidate(postByIdProvider(post.id));
+      onChanged?.call();
+    } on ApiException catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.message)));
+      }
+    }
+  }
+
+  Future<void> _deletePost(BuildContext context, WidgetRef ref) async {
+    final ok = await showConfirmDialog(
+      context,
+      title: 'Delete post',
+      message: 'Remove this post permanently?',
+      confirmLabel: 'Delete',
+    );
+    if (!ok) return;
+    try {
+      await ref.read(appRepositoryProvider).deletePost(post.id);
+      ref.invalidate(myPostsProvider);
+      ref.invalidate(pendingPostsProvider);
+      onChanged?.call();
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Post deleted')),
+        );
+      }
+    } on ApiException catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.message)));
+      }
     }
   }
 
   void _showReactionPicker(BuildContext context, WidgetRef ref) {
-    final uid = currentUser?.uid;
-    if (uid == null) return;
-    showModalBottomSheet(
+    if (currentUser == null) return;
+    final current = post.myReaction;
+    showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
       builder: (ctx) => Padding(
@@ -217,9 +373,11 @@ class PostRow extends ConsumerWidget {
               label: 'Like',
               onTap: () {
                 Navigator.of(ctx).pop();
-                ref
-                    .read(repositoryProvider)
-                    .toggleReaction(post.id, uid, ReactionType.like);
+                _react(
+                  context,
+                  ref,
+                  current == ReactionType.like ? null : ReactionType.like,
+                );
               },
             ),
             _ReactionChoice(
@@ -227,9 +385,13 @@ class PostRow extends ConsumerWidget {
               label: 'Celebrate',
               onTap: () {
                 Navigator.of(ctx).pop();
-                ref
-                    .read(repositoryProvider)
-                    .toggleReaction(post.id, uid, ReactionType.celebrate);
+                _react(
+                  context,
+                  ref,
+                  current == ReactionType.celebrate
+                      ? null
+                      : ReactionType.celebrate,
+                );
               },
             ),
             _ReactionChoice(
@@ -237,9 +399,13 @@ class PostRow extends ConsumerWidget {
               label: 'Insightful',
               onTap: () {
                 Navigator.of(ctx).pop();
-                ref
-                    .read(repositoryProvider)
-                    .toggleReaction(post.id, uid, ReactionType.insightful);
+                _react(
+                  context,
+                  ref,
+                  current == ReactionType.insightful
+                      ? null
+                      : ReactionType.insightful,
+                );
               },
             ),
           ],
@@ -251,10 +417,10 @@ class PostRow extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final text = Theme.of(context).textTheme;
-    final uid = currentUser?.uid;
-    final myReaction = uid == null
-        ? null
-        : ref.watch(myReactionProvider((post.id, uid))).value;
+    final myReaction = post.myReaction;
+    final canDelete = currentUser != null &&
+        (currentUser!.personId == post.authorPersonId ||
+            currentUser!.canModerateContent);
 
     final reactionLabel = switch (myReaction) {
       ReactionType.like => 'Liked',
@@ -268,6 +434,10 @@ class PostRow extends ConsumerWidget {
       ReactionType.insightful => Icons.lightbulb,
       null => Icons.thumb_up_outlined,
     };
+
+    final metaSubtitle = post.authorSession.isNotEmpty
+        ? '${post.authorSession} · ${AppFormatters.relativeTime(post.createdAt)}'
+        : AppFormatters.relativeTime(post.createdAt);
 
     return InkWell(
       onTap: onOpenDetail,
@@ -293,8 +463,11 @@ class PostRow extends ConsumerWidget {
             if (post.pinned) ...[
               Row(
                 children: [
-                  const Icon(Icons.push_pin_outlined,
-                      size: 14, color: AppColors.textSecondary),
+                  const Icon(
+                    Icons.push_pin_outlined,
+                    size: 14,
+                    color: AppColors.textSecondary,
+                  ),
                   const SizedBox(width: 4),
                   Text('Pinned', style: text.bodySmall),
                 ],
@@ -304,9 +477,14 @@ class PostRow extends ConsumerWidget {
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                AppAvatar(
-                  name: post.asSociety ? 'SWE' : post.authorName,
-                  photoUrl: post.authorPhoto,
+                GestureDetector(
+                  onTap: post.authorPersonId.isNotEmpty
+                      ? () => context.push('/people/user/${post.authorPersonId}')
+                      : null,
+                  child: AppAvatar(
+                    name: post.asSociety ? 'SWE' : post.authorName,
+                    photoUrl: post.asSociety ? '' : post.authorPhoto,
+                  ),
                 ),
                 const SizedBox(width: AppSpacing.md),
                 Expanded(
@@ -317,7 +495,10 @@ class PostRow extends ConsumerWidget {
                         spacing: 6,
                         crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
-                          Text(post.authorName, style: text.titleSmall),
+                          Text(
+                            post.asSociety ? 'SUST SWE Society' : post.authorName,
+                            style: text.titleSmall,
+                          ),
                           if (post.asSociety)
                             const Text(
                               'Society',
@@ -330,17 +511,21 @@ class PostRow extends ConsumerWidget {
                         ],
                       ),
                       Text(
-                        '${post.authorSession} · ${AppFormatters.relativeTime(post.createdAt)}',
+                        metaSubtitle,
                         style: text.bodySmall?.merge(AppTheme.tabular),
                       ),
                     ],
                   ),
                 ),
                 PopupMenuButton<String>(
-                  icon: const Icon(Icons.more_horiz,
-                      size: 20, color: AppColors.textSecondary),
+                  icon: const Icon(
+                    Icons.more_horiz,
+                    size: 20,
+                    color: AppColors.textSecondary,
+                  ),
                   onSelected: (v) {
                     if (v == 'report') _reportPost(context, ref);
+                    if (v == 'delete') _deletePost(context, ref);
                     if (v == 'copy') {
                       Clipboard.setData(ClipboardData(text: post.text));
                       ScaffoldMessenger.of(context).showSnackBar(
@@ -348,9 +533,17 @@ class PostRow extends ConsumerWidget {
                       );
                     }
                   },
-                  itemBuilder: (_) => const [
-                    PopupMenuItem(value: 'copy', child: Text('Copy text')),
-                    PopupMenuItem(value: 'report', child: Text('Report post')),
+                  itemBuilder: (_) => [
+                    const PopupMenuItem(value: 'copy', child: Text('Copy text')),
+                    const PopupMenuItem(
+                      value: 'report',
+                      child: Text('Report post'),
+                    ),
+                    if (canDelete)
+                      const PopupMenuItem(
+                        value: 'delete',
+                        child: Text('Delete post'),
+                      ),
                   ],
                 ),
               ],
@@ -385,8 +578,11 @@ class PostRow extends ConsumerWidget {
                   ),
                   child: Row(
                     children: [
-                      const Icon(Icons.open_in_new,
-                          size: 16, color: AppColors.primary),
+                      const Icon(
+                        Icons.open_in_new,
+                        size: 16,
+                        color: AppColors.primary,
+                      ),
                       const SizedBox(width: AppSpacing.sm),
                       Expanded(
                         child: Text(
@@ -425,12 +621,12 @@ class PostRow extends ConsumerWidget {
                   icon: reactionIcon,
                   label: '$reactionLabel · ${post.totalReactions}',
                   active: myReaction != null,
-                  onTap: uid == null
+                  onTap: currentUser == null
                       ? null
-                      : () => ref.read(repositoryProvider).toggleReaction(
-                            post.id,
-                            uid,
-                            myReaction ?? ReactionType.like,
+                      : () => _react(
+                            context,
+                            ref,
+                            myReaction != null ? null : ReactionType.like,
                           ),
                   onLongPress: () => _showReactionPicker(context, ref),
                 ),
