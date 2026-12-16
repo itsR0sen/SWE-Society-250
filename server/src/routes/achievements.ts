@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { pool as defaultPool } from '../db/pool.js';
 import { parsePaginationQuery } from '../lib/pagination.js';
 import { nfcTrimmedString, safeHttpsUrl, uuidSchema } from '../lib/validation.js';
-import { authenticate, requireActive, requireMember, requireRole } from '../middleware/auth.js';
+import { authenticate, requireActive, requireRole } from '../middleware/auth.js';
 import {
   createAchievement,
   deleteAchievement,
@@ -80,7 +80,7 @@ router.get(
   '/pending',
   authenticate,
   requireActive,
-  requireRole('moderator', 'admin'),
+  requireRole('admin'),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const pagination = parsePaginationQuery(req.query as Record<string, unknown>);
@@ -96,7 +96,6 @@ router.post(
   '/',
   authenticate,
   requireActive,
-  requireMember,
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const body = createAchievementSchema.parse(req.body);
@@ -112,7 +111,7 @@ router.patch(
   '/:id',
   authenticate,
   requireActive,
-  requireRole('moderator', 'admin'),
+  requireRole('admin'),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const id = uuidSchema.parse(req.params.id);

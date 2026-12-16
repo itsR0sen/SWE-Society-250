@@ -18,6 +18,7 @@ class PeopleScreen extends ConsumerStatefulWidget {
 
 class _PeopleScreenState extends ConsumerState<PeopleScreen> {
   _PeopleTab _tab = _PeopleTab.committee;
+  String? _selectedTermId;
   final _searchCtrl = TextEditingController();
   String _query = '';
   String? _sessionFilter;
@@ -140,7 +141,9 @@ class _PeopleScreenState extends ConsumerState<PeopleScreen> {
         ],
       ),
     );
-    ctrl.dispose();
+    Future<void>.delayed(const Duration(milliseconds: 500), () {
+      ctrl.dispose();
+    });
     if (chosen == null) return;
     setState(() {
       _sessionFilter = chosen.isEmpty ? null : chosen;
@@ -205,83 +208,169 @@ class _PeopleScreenState extends ConsumerState<PeopleScreen> {
   }
 
   Widget _buildCommittee() {
-    final committeeAsync = ref.watch(activeCommitteeProvider);
-    return committeeAsync.when(
+    final termsAsync = ref.watch(committeeTermsProvider);
+    final pastTerms = (termsAsync.value ?? const <CommitteeTerm>[])
+        .where((t) => t.status == TermStatus.archived)
+        .toList();
+
+    final selectedPastId = _selectedTermId != null &&
+            pastTerms.any((t) => t.id == _selectedTermId)
+        ? _selectedTermId
+        : null;
+
+    Widget buildTermPicker(CommitteeTerm? activeTerm) {
+      if (pastTerms.isEmpty) return const SizedBox.shrink();
+      return SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.fromLTRB(
+          AppSpacing.lg,
+          AppSpacing.sm,
+          AppSpacing.lg,
+          AppSpacing.xs,
+        ),
+        child: Row(
+          children: [
+            ChoiceChip(
+              label: Text(
+                activeTerm != null && activeTerm.session.isNotEmpty
+                    ? 'Current (${activeTerm.session})'
+                    : 'Current',
+              ),
+              selected: selectedPastId == null,
+              onSelected: (_) => setState(() => _selectedTermId = null),
+            ),
+            for (final past in pastTerms) ...[
+              const SizedBox(width: AppSpacing.xs),
+              ChoiceChip(
+                label: Text(
+                  past.session.isNotEmpty ? 'Past · ${past.session}' : past.name,
+                ),
+                selected: selectedPastId == past.id,
+                onSelected: (_) => setState(() => _selectedTermId = past.id),
+              ),
+            ],
+          ],
+        ),
+      );
+    }
+
+    Widget renderRoster({
+      required CommitteeTerm? term,
+      required List<CommitteeMember> list,
+      required CommitteeTerm? activeTerm,
+      required Future<void> Function() onRefresh,
+    }) {
+      if (term == null || list.isEmpty) {
+        return RefreshIndicator(
+          color: AppColors.primary,
+          onRefresh: onRefresh,
+          child: ListView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            children: [
+              buildTermPicker(activeTerm),
+              SizedBox(
+                height: MediaQuery.of(context).size.height * 0.55,
+                child: EmptyStateView(
+                  icon: Icons.groups_outlined,
+                  title: selectedPastId == null
+                      ? 'Committee not published yet'
+                      : 'No members recorded',
+                  subtitle: selectedPastId == null
+                      ? 'Active executive committee members appear here.'
+                      : 'No members were archived for this past committee term.',
+                ),
+              ),
+            ],
+          ),
+        );
+      }
+
+      final leadership =
+          list.where((m) => m.groupName == 'Leadership').toList();
+      final secretaries =
+          list.where((m) => m.groupName != 'Leadership').toList();
+
+      return RefreshIndicator(
+        color: AppColors.primary,
+        onRefresh: onRefresh,
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          children: [
+            buildTermPicker(activeTerm),
+            SectionHeader(
+              title: term.name,
+              trailing: term.status == TermStatus.archived
+                  ? '${term.session.isNotEmpty ? '${term.session} · ' : ''}Past'
+                  : (term.session.isNotEmpty ? term.session : 'Active'),
+            ),
+            if (leadership.isNotEmpty) ...[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
+                child: Text(
+                  'Leadership',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ),
+              ..._committeeRows(leadership),
+            ],
+            if (secretaries.isNotEmpty) ...[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 20, 16, 6),
+                child: Text(
+                  'Secretaries',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ),
+              ..._committeeRows(secretaries),
+            ],
+            const SizedBox(height: AppSpacing.xl),
+          ],
+        ),
+      );
+    }
+
+    final activeAsync = ref.watch(activeCommitteeProvider);
+    final activeTerm = activeAsync.value?.term;
+
+    if (selectedPastId != null) {
+      final pastAsync = ref.watch(committeeTermProvider(selectedPastId));
+      return pastAsync.when(
+        loading: () => const SkeletonList(),
+        error: (err, _) => ErrorRetryView(
+          title: 'Could not load past committee',
+          subtitle: err is ApiException ? err.message : null,
+          onRetry: () => ref.invalidate(committeeTermProvider(selectedPastId)),
+        ),
+        data: (data) => renderRoster(
+          term: data.term,
+          list: data.members,
+          activeTerm: activeTerm,
+          onRefresh: () async {
+            ref.invalidate(committeeTermsProvider);
+            ref.invalidate(committeeTermProvider(selectedPastId));
+            await ref.read(committeeTermProvider(selectedPastId).future);
+          },
+        ),
+      );
+    }
+
+    return activeAsync.when(
       loading: () => const SkeletonList(),
       error: (err, _) => ErrorRetryView(
         title: 'Could not load committee',
         subtitle: err is ApiException ? err.message : null,
         onRetry: () => ref.invalidate(activeCommitteeProvider),
       ),
-      data: (data) {
-        final term = data.term;
-        final list = data.members;
-        if (term == null || list.isEmpty) {
-          return RefreshIndicator(
-            color: AppColors.primary,
-            onRefresh: () async {
-              ref.invalidate(activeCommitteeProvider);
-              await ref.read(activeCommitteeProvider.future);
-            },
-            child: ListView(
-              physics: const AlwaysScrollableScrollPhysics(),
-              children: [
-                SizedBox(
-                  height: MediaQuery.of(context).size.height * 0.55,
-                  child: const EmptyStateView(
-                    icon: Icons.groups_outlined,
-                    title: 'Committee not published yet',
-                    subtitle: 'Active executive committee members appear here.',
-                  ),
-                ),
-              ],
-            ),
-          );
-        }
-
-        final leadership =
-            list.where((m) => m.groupName == 'Leadership').toList();
-        final secretaries =
-            list.where((m) => m.groupName != 'Leadership').toList();
-
-        return RefreshIndicator(
-          color: AppColors.primary,
-          onRefresh: () async {
-            ref.invalidate(activeCommitteeProvider);
-            await ref.read(activeCommitteeProvider.future);
-          },
-          child: ListView(
-            physics: const AlwaysScrollableScrollPhysics(),
-            children: [
-              SectionHeader(
-                title: term.name,
-                trailing: term.session.isNotEmpty ? term.session : 'Active',
-              ),
-              if (leadership.isNotEmpty) ...[
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
-                  child: Text(
-                    'Leadership',
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                ),
-                ..._committeeRows(leadership),
-              ],
-              if (secretaries.isNotEmpty) ...[
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 20, 16, 6),
-                  child: Text(
-                    'Secretaries',
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                ),
-                ..._committeeRows(secretaries),
-              ],
-              const SizedBox(height: AppSpacing.xl),
-            ],
-          ),
-        );
-      },
+      data: (data) => renderRoster(
+        term: data.term,
+        list: data.members,
+        activeTerm: data.term,
+        onRefresh: () async {
+          ref.invalidate(committeeTermsProvider);
+          ref.invalidate(activeCommitteeProvider);
+          await ref.read(activeCommitteeProvider.future);
+        },
+      ),
     );
   }
 

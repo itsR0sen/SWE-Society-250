@@ -162,8 +162,10 @@ Future<bool> showCalendarEditorSheet(
     ),
   );
 
-  titleCtrl.dispose();
-  sourceCtrl.dispose();
+  Future<void>.delayed(const Duration(milliseconds: 500), () {
+    titleCtrl.dispose();
+    sourceCtrl.dispose();
+  });
   return saved ?? false;
 }
 

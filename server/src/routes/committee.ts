@@ -5,7 +5,6 @@ import {
   authenticate,
   requireActive,
   requirePrimaryAdmin,
-  requireRole,
   requireStepUp,
 } from '../middleware/auth.js';
 import {
@@ -90,7 +89,7 @@ router.post(
   '/terms',
   authenticate,
   requireActive,
-  requireRole('admin'),
+  requirePrimaryAdmin,
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const created = await createCommitteeTerm(getPool(req), req.user!.personId, req.body);
@@ -105,7 +104,7 @@ router.patch(
   '/terms/:termId',
   authenticate,
   requireActive,
-  requireRole('admin'),
+  requirePrimaryAdmin,
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const updated = await updateCommitteeTerm(
@@ -125,7 +124,7 @@ router.put(
   '/terms/:termId/members',
   authenticate,
   requireActive,
-  requireRole('admin'),
+  requirePrimaryAdmin,
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const updated = await replaceCommitteeMembers(

@@ -373,6 +373,7 @@ Future<bool> showConfirmDialog(
   required String title,
   required String message,
   required String confirmLabel,
+  String cancelLabel = 'Cancel',
 }) async {
   final result = await showDialog<bool>(
     context: context,
@@ -382,7 +383,7 @@ Future<bool> showConfirmDialog(
       actions: [
         TextButton(
           onPressed: () => Navigator.of(ctx).pop(false),
-          child: const Text('Cancel'),
+          child: Text(cancelLabel),
         ),
         TextButton(
           onPressed: () => Navigator.of(ctx).pop(true),

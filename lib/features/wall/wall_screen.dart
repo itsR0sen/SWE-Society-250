@@ -7,6 +7,7 @@ import '../../core/theme/app_theme.dart';
 import '../../core/utils/auth_validators.dart';
 import '../../core/utils/formatters.dart';
 import '../../core/widgets/common_widgets.dart';
+import 'achievement_detail_screen.dart';
 
 class WallScreen extends ConsumerStatefulWidget {
   const WallScreen({super.key});
@@ -78,6 +79,17 @@ class _WallScreenState extends ConsumerState<WallScreen> {
     final m = d.month.toString().padLeft(2, '0');
     final day = d.day.toString().padLeft(2, '0');
     return '$y-$m-$day';
+  }
+
+  void _openDetail(AchievementItem item) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => AchievementDetailScreen(
+          item: item,
+          categoryLabel: _catLabel(item.category),
+        ),
+      ),
+    );
   }
 
   void _openSubmitSheet(AppUser user) {
@@ -228,7 +240,7 @@ class _WallScreenState extends ConsumerState<WallScreen> {
                                       content: Text(
                                         created.status == PostStatus.live
                                             ? 'Achievement published'
-                                            : 'Submitted for moderator review',
+                                            : 'Submitted for admin review',
                                       ),
                                     ),
                                   );
@@ -264,10 +276,12 @@ class _WallScreenState extends ConsumerState<WallScreen> {
         ),
       ),
     ).whenComplete(() {
-      titleCtrl.dispose();
-      peopleCtrl.dispose();
-      descCtrl.dispose();
-      imageCtrl.dispose();
+      Future<void>.delayed(const Duration(milliseconds: 500), () {
+        titleCtrl.dispose();
+        peopleCtrl.dispose();
+        descCtrl.dispose();
+        imageCtrl.dispose();
+      });
     });
   }
 
@@ -289,7 +303,7 @@ class _WallScreenState extends ConsumerState<WallScreen> {
         title: const Text('Achievement wall'),
         actions: [
           if (user != null) const NotificationBellButton(),
-          if (user != null && user.canPost)
+          if (user != null && user.canSubmitAchievement)
             IconButton(
               tooltip: 'Submit achievement',
               icon: const Icon(Icons.add),
@@ -358,10 +372,10 @@ class _WallScreenState extends ConsumerState<WallScreen> {
                             title: _categoryFilter == null
                                 ? 'No achievements yet'
                                 : 'No achievements in this category',
-                            actionLabel: user != null && user.canPost
+                            actionLabel: user != null && user.canSubmitAchievement
                                 ? 'Submit achievement'
                                 : null,
-                            onAction: user != null && user.canPost
+                            onAction: user != null && user.canSubmitAchievement
                                 ? () => _openSubmitSheet(user)
                                 : null,
                           ),
@@ -392,66 +406,71 @@ class _WallScreenState extends ConsumerState<WallScreen> {
                     physics: const AlwaysScrollableScrollPhysics(),
                     children: [
                       if (featured != null) ...[
-                        Container(
-                          color: AppColors.surface2,
-                          padding: const EdgeInsets.all(AppSpacing.lg),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  const Icon(
-                                    Icons.emoji_events_outlined,
-                                    size: 16,
-                                    color: AppColors.ink,
-                                  ),
-                                  const SizedBox(width: 6),
-                                  Text(
-                                    'Featured · ${_catLabel(featured.category)}',
-                                    style: text.bodySmall?.copyWith(
-                                      fontWeight: FontWeight.w600,
+                        InkWell(
+                          onTap: () => _openDetail(featured!),
+                          child: Container(
+                            color: AppColors.surface2,
+                            padding: const EdgeInsets.all(AppSpacing.lg),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    const Icon(
+                                      Icons.emoji_events_outlined,
+                                      size: 16,
                                       color: AppColors.ink,
                                     ),
-                                  ),
-                                  const Spacer(),
-                                  Text(
-                                    AppFormatters.fullDate(
-                                      featured.achievedDate,
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      'Featured · ${_catLabel(featured.category)}',
+                                      style: text.bodySmall?.copyWith(
+                                        fontWeight: FontWeight.w600,
+                                        color: AppColors.ink,
+                                      ),
                                     ),
-                                    style: text.bodySmall
-                                        ?.merge(AppTheme.tabular),
+                                    const Spacer(),
+                                    Text(
+                                      AppFormatters.fullDate(
+                                        featured.achievedDate,
+                                      ),
+                                      style: text.bodySmall
+                                          ?.merge(AppTheme.tabular),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: AppSpacing.sm),
+                                Text(featured.title, style: text.titleMedium),
+                                const SizedBox(height: 4),
+                                Text(featured.people, style: text.bodySmall),
+                                if (featured.description.isNotEmpty) ...[
+                                  const SizedBox(height: AppSpacing.sm),
+                                  Text(
+                                    featured.description,
+                                    maxLines: 3,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: text.bodyMedium,
                                   ),
                                 ],
-                              ),
-                              const SizedBox(height: AppSpacing.sm),
-                              Text(featured.title, style: text.titleMedium),
-                              const SizedBox(height: 4),
-                              Text(featured.people, style: text.bodySmall),
-                              if (featured.description.isNotEmpty) ...[
-                                const SizedBox(height: AppSpacing.sm),
-                                Text(
-                                  featured.description,
-                                  style: text.bodyMedium,
-                                ),
-                              ],
-                              if (featured.imageUrl != null &&
-                                  featured.imageUrl!.isNotEmpty) ...[
-                                const SizedBox(height: AppSpacing.md),
-                                ClipRRect(
-                                  borderRadius: BorderRadius.circular(
-                                    AppRadius.md,
+                                if (featured.imageUrl != null &&
+                                    featured.imageUrl!.isNotEmpty) ...[
+                                  const SizedBox(height: AppSpacing.md),
+                                  ClipRRect(
+                                    borderRadius: BorderRadius.circular(
+                                      AppRadius.md,
+                                    ),
+                                    child: Image.network(
+                                      featured.imageUrl!,
+                                      width: double.infinity,
+                                      height: 170,
+                                      fit: BoxFit.cover,
+                                      errorBuilder: (_, _, _) =>
+                                          const SizedBox.shrink(),
+                                    ),
                                   ),
-                                  child: Image.network(
-                                    featured.imageUrl!,
-                                    width: double.infinity,
-                                    height: 160,
-                                    fit: BoxFit.cover,
-                                    errorBuilder: (_, _, _) =>
-                                        const SizedBox.shrink(),
-                                  ),
-                                ),
+                                ],
                               ],
-                            ],
+                            ),
                           ),
                         ),
                         const Divider(),
@@ -460,8 +479,9 @@ class _WallScreenState extends ConsumerState<WallScreen> {
                         _AchievementRow(
                           item: listItems[i],
                           catLabel: _catLabel(listItems[i].category),
+                          onTap: () => _openDetail(listItems[i]),
                         ),
-                        if (i < listItems.length - 1) const Divider(indent: 76),
+                        if (i < listItems.length - 1) const Divider(indent: 84),
                       ],
                       if (hasMore)
                         Padding(
@@ -492,55 +512,84 @@ class _WallScreenState extends ConsumerState<WallScreen> {
 class _AchievementRow extends StatelessWidget {
   final AchievementItem item;
   final String catLabel;
+  final VoidCallback onTap;
 
-  const _AchievementRow({required this.item, required this.catLabel});
+  const _AchievementRow({
+    required this.item,
+    required this.catLabel,
+    required this.onTap,
+  });
 
   @override
   Widget build(BuildContext context) {
     final text = Theme.of(context).textTheme;
-    return Padding(
-      padding: const EdgeInsets.all(AppSpacing.lg),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Container(
-            width: 48,
-            height: 48,
-            decoration: BoxDecoration(
-              color: AppColors.surface2,
+    final hasImage = item.imageUrl != null && item.imageUrl!.trim().isNotEmpty;
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.all(AppSpacing.lg),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            ClipRRect(
               borderRadius: BorderRadius.circular(AppRadius.sm),
+              child: Container(
+                width: 56,
+                height: 56,
+                color: AppColors.surface2,
+                child: hasImage
+                    ? Image.network(
+                        item.imageUrl!,
+                        width: 56,
+                        height: 56,
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, _, _) => const Icon(
+                          Icons.emoji_events_outlined,
+                          color: AppColors.ink,
+                        ),
+                      )
+                    : const Icon(
+                        Icons.emoji_events_outlined,
+                        color: AppColors.ink,
+                      ),
+              ),
             ),
-            child: const Icon(
-              Icons.emoji_events_outlined,
-              color: AppColors.ink,
-            ),
-          ),
-          const SizedBox(width: AppSpacing.md),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(item.title, style: text.titleSmall),
-                const SizedBox(height: 2),
-                Text(item.people, style: text.bodySmall),
-                if (item.description.isNotEmpty) ...[
+            const SizedBox(width: AppSpacing.md),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(item.title, style: text.titleSmall),
+                  const SizedBox(height: 2),
+                  Text(item.people, style: text.bodySmall),
+                  if (item.description.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      item.description,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: text.bodySmall,
+                    ),
+                  ],
                   const SizedBox(height: 4),
                   Text(
-                    item.description,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: text.bodySmall,
+                    '$catLabel · ${AppFormatters.fullDate(item.achievedDate)}',
+                    style: text.bodySmall?.merge(AppTheme.tabular),
                   ),
                 ],
-                const SizedBox(height: 4),
-                Text(
-                  '$catLabel · ${AppFormatters.fullDate(item.achievedDate)}',
-                  style: text.bodySmall?.merge(AppTheme.tabular),
-                ),
-              ],
+              ),
             ),
-          ),
-        ],
+            const SizedBox(width: AppSpacing.xs),
+            const Padding(
+              padding: EdgeInsets.only(top: 16),
+              child: Icon(
+                Icons.chevron_right,
+                size: 20,
+                color: AppColors.textSecondary,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

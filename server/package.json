@@ -14,6 +14,10 @@
     "migrate": "tsx src/db/migrate.ts",
     "migrate:create": "node-pg-migrate create --migrations-dir migrations --migration-file-language sql",
     "seed": "tsx seed/index.ts",
+    "seed:demo": "tsx seed/demo.ts",
+    "seed:committee": "tsx seed/real-committee.ts",
+    "seed:achievements": "tsx seed/real-achievements.ts",
+    "seed:faculty": "tsx seed/real-faculty.ts",
     "bootstrap:admin": "tsx scripts/bootstrap-admin.ts",
     "test": "vitest run",
     "backup": "bash scripts/backup.sh"

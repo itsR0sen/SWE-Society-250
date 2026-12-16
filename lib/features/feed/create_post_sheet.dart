@@ -400,7 +400,9 @@ class _CreatePostSheetBodyState extends ConsumerState<_CreatePostSheetBody> {
                       child: Text(
                         _asSociety
                             ? 'Official society posts publish immediately.'
-                            : 'A moderator reviews posts before they go live.',
+                            : (widget.user.kind == PersonKind.faculty
+                                ? 'Faculty posts publish immediately.'
+                                : 'A moderator reviews posts before they go live.'),
                         style: Theme.of(context).textTheme.bodySmall,
                       ),
                     ),

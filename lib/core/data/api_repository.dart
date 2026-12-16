@@ -378,6 +378,7 @@ class ApiRepository implements AppRepository {
     PersonKind? kind,
     UserStatus? status,
     bool? pendingApproval,
+    PersonRole? role,
     String? cursor,
     int limit = 20,
   }) async {
@@ -388,6 +389,7 @@ class ApiRepository implements AppRepository {
         if (kind != null) 'kind': kind.wire,
         if (status != null) 'status': status.wire,
         if (pendingApproval != null) 'pendingApproval': pendingApproval,
+        'role': ?role?.wire,
         'cursor': ?cursor,
         'limit': limit,
       },
@@ -425,26 +427,31 @@ class ApiRepository implements AppRepository {
   Future<CsvImportResult> importPersonsCsv({
     required String csv,
     required bool dryRun,
+    PersonKind? kind,
   }) async {
     final data = await apiClient.postJson(
       '/api/v1/persons/import',
-      queryParameters: {'dryRun': dryRun},
+      queryParameters: {
+        'dryRun': dryRun,
+        if (kind != null) 'kind': kind.wire,
+      },
       body: {'csv': csv},
     );
     return CsvImportResult.fromJson(data);
   }
 
   @override
-  Future<void> grantRole(
+  Future<PersonSummary> grantRole(
     String personId,
     PersonRole role, {
     String? stepUpToken,
   }) async {
-    await apiClient.postJson(
+    final data = await apiClient.postJson(
       '/api/v1/persons/$personId/roles',
       stepUpToken: stepUpToken,
       body: {'role': role.wire},
     );
+    return PersonSummary.fromJson(_unwrap(data, 'person'));
   }
 
   @override
@@ -594,6 +601,52 @@ class ApiRepository implements AppRepository {
   Future<MyMembershipSummary> getMyMembership() async {
     final data = await apiClient.getJson('/api/v1/memberships/me');
     return MyMembershipSummary.fromJson(data);
+  }
+
+  @override
+  Future<MembershipRequestItem> requestMembership({
+    String? bankReference,
+  }) async {
+    final data = await apiClient.postJson(
+      '/api/v1/memberships/requests',
+      body: {
+        if (bankReference != null && bankReference.trim().isNotEmpty)
+          'bankReference': bankReference.trim(),
+      },
+    );
+    return MembershipRequestItem.fromJson(data);
+  }
+
+  @override
+  Future<List<MembershipRequestItem>> listMembershipRequests({
+    String status = 'pending',
+  }) async {
+    final data = await apiClient.getJson(
+      '/api/v1/memberships/requests',
+      queryParameters: {'status': status},
+    );
+    final items = (data['items'] as List?) ?? const [];
+    return items
+        .whereType<Map>()
+        .map((e) => MembershipRequestItem.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+  }
+
+  @override
+  Future<MembershipRequestItem> reviewMembershipRequest(
+    String requestId, {
+    required bool approved,
+    String? rejectReason,
+  }) async {
+    final data = await apiClient.postJson(
+      '/api/v1/memberships/requests/$requestId/review',
+      body: {
+        'approved': approved,
+        if (rejectReason != null && rejectReason.trim().isNotEmpty)
+          'rejectReason': rejectReason.trim(),
+      },
+    );
+    return MembershipRequestItem.fromJson(data);
   }
 
   @override

@@ -317,7 +317,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
               child: Text(
                 '• Students: YYYY${settings.studentDeptCode}RRR@${settings.studentEmailDomain}\n'
                 '• Faculty: name-dept@${settings.facultyEmailDomain}\n'
-                '• Alumni: personal or work email (verified by moderators)',
+                '• Personal emails (Gmail, Yahoo, etc.) are not permitted',
                 style: text.bodySmall,
               ),
             ),

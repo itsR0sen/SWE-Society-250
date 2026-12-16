@@ -550,7 +550,10 @@ class AppUser {
   bool get isModeratorOrAbove => isModerator || isAdmin;
   bool get isCommitteeOrAbove =>
       isCommitteeMember || isModerator || isAdmin || isAdvisor;
-  bool get canPost => isActive && (isPaidMember || isCommitteeOrAbove);
+  bool get canPost =>
+      isActive &&
+      (kind == PersonKind.faculty || isPaidMember || isCommitteeOrAbove);
+  bool get canSubmitAchievement => isActive;
   bool get canPostAsSociety => isActive && isCommitteeOrAbove;
   bool get canHandleConcerns => isActive && (isPrimaryAdmin || isAdvisor);
   bool get canModerateContent => isActive && (isModerator || isAdmin);
@@ -1149,17 +1152,68 @@ class MembershipPayment {
       );
 }
 
+class MembershipRequestItem {
+  final String id;
+  final String personId;
+  final String personName;
+  final String? personEmail;
+  final String? personRegNo;
+  final String? personSession;
+  final String personPhotoUrl;
+  final String bankReference;
+  final String status; // 'pending' | 'approved' | 'rejected'
+  final String? rejectReason;
+  final DateTime? reviewedAt;
+  final DateTime createdAt;
+
+  const MembershipRequestItem({
+    required this.id,
+    required this.personId,
+    required this.personName,
+    this.personEmail,
+    this.personRegNo,
+    this.personSession,
+    this.personPhotoUrl = '',
+    this.bankReference = '',
+    required this.status,
+    this.rejectReason,
+    this.reviewedAt,
+    required this.createdAt,
+  });
+
+  bool get isPending => status == 'pending';
+  bool get isRejected => status == 'rejected';
+
+  factory MembershipRequestItem.fromJson(Map<String, dynamic> json) =>
+      MembershipRequestItem(
+        id: (json['id'] as String?) ?? '',
+        personId: (json['personId'] as String?) ?? '',
+        personName: (json['personName'] as String?) ?? '',
+        personEmail: json['personEmail'] as String?,
+        personRegNo: json['personRegNo'] as String?,
+        personSession: json['personSession'] as String?,
+        personPhotoUrl: (json['personPhotoUrl'] as String?) ?? '',
+        bankReference: (json['bankReference'] as String?) ?? '',
+        status: (json['status'] as String?) ?? 'pending',
+        rejectReason: json['rejectReason'] as String?,
+        reviewedAt: _parseNullableDate(json['reviewedAt']),
+        createdAt: _parseDate(json['createdAt']),
+      );
+}
+
 class MyMembershipSummary {
   final bool isPaidMember;
   final String source; // 'membership' | 'committee' | 'none'
   final MembershipInfo? membership;
   final List<MembershipPayment> payments;
+  final MembershipRequestItem? latestRequest;
 
   const MyMembershipSummary({
     required this.isPaidMember,
     required this.source,
     this.membership,
     this.payments = const [],
+    this.latestRequest,
   });
 
   factory MyMembershipSummary.fromJson(Map<String, dynamic> json) =>
@@ -1172,6 +1226,9 @@ class MyMembershipSummary {
         payments: ((json['payments'] as List?) ?? const [])
             .map((e) => MembershipPayment.fromJson(_asMap(e)))
             .toList(),
+        latestRequest: json['latestRequest'] is Map
+            ? MembershipRequestItem.fromJson(_asMap(json['latestRequest']))
+            : null,
       );
 }
 

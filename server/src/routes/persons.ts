@@ -1,6 +1,7 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import type pg from 'pg';
 import { pool as defaultPool } from '../db/pool.js';
+import { createMailer, type Mailer } from '../lib/mailer.js';
 import { BadRequestError, ForbiddenError } from '../lib/errors.js';
 import {
   authenticate,
@@ -27,6 +28,11 @@ import {
 
 function getPool(req: Request): pg.Pool {
   return (req.app.locals.pool as pg.Pool | undefined) ?? defaultPool;
+}
+
+const fallbackMailer = createMailer();
+function getMailer(req: Request): Mailer {
+  return (req.app.locals.mailer as Mailer | undefined) ?? fallbackMailer;
 }
 
 function getParam(req: Request, name: string): string {
@@ -148,6 +154,15 @@ router.post(
           throw new BadRequestError('validation_error', 'Query parameter "dryRun" must be true or false.');
         }
       }
+      const kindRaw = typeof req.query.kind === 'string' ? req.query.kind.trim().toLowerCase() : undefined;
+      let targetKind: 'student' | 'faculty' | 'alumni' | undefined;
+      if (kindRaw !== undefined && kindRaw !== '') {
+        if (kindRaw === 'student' || kindRaw === 'faculty' || kindRaw === 'alumni') {
+          targetKind = kindRaw;
+        } else {
+          throw new BadRequestError('validation_error', 'Query parameter "kind" must be student, faculty, or alumni.');
+        }
+      }
       const isTextCsv = Boolean(req.is('text/csv'));
       const result = await importPersonsCsv(
         getPool(req),
@@ -155,6 +170,8 @@ router.post(
         req.body,
         isTextCsv,
         dryRun,
+        targetKind,
+        getMailer(req),
       );
       res.status(200).json(result);
     } catch (err) {

@@ -143,6 +143,7 @@ class AdminCommitteesScreen extends ConsumerWidget {
                                   false)) {
                                 return;
                               }
+                              var popped = false;
                               setSheetState(() => saving = true);
                               try {
                                 await ref
@@ -155,7 +156,10 @@ class AdminCommitteesScreen extends ConsumerWidget {
                                       endsAt: endsAt,
                                     );
                                 ref.invalidate(committeeTermsProvider);
-                                if (ctx.mounted) Navigator.of(ctx).pop();
+                                if (ctx.mounted) {
+                                  popped = true;
+                                  Navigator.of(ctx).pop();
+                                }
                               } on ApiException catch (e) {
                                 if (ctx.mounted) {
                                   ScaffoldMessenger.of(ctx).showSnackBar(
@@ -163,7 +167,7 @@ class AdminCommitteesScreen extends ConsumerWidget {
                                   );
                                 }
                               } finally {
-                                if (ctx.mounted) {
+                                if (!popped && ctx.mounted) {
                                   setSheetState(() => saving = false);
                                 }
                               }
@@ -179,19 +183,23 @@ class AdminCommitteesScreen extends ConsumerWidget {
       ),
     );
 
-    nameCtrl.dispose();
-    sessionCtrl.dispose();
+    Future<void>.delayed(const Duration(milliseconds: 500), () {
+      nameCtrl.dispose();
+      sessionCtrl.dispose();
+    });
   }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final me = ref.watch(authProvider).value;
-    if (me == null || !me.isAdmin) {
+    if (me == null || !me.isPrimaryAdmin) {
       return Scaffold(
-        appBar: AppBar(title: const Text('Committees')),
+        appBar: AppBar(title: const Text('Committees & Handover')),
         body: const EmptyStateView(
           icon: Icons.lock_outline,
-          title: 'Admin access required',
+          title: 'General Secretary only',
+          subtitle:
+              'Only the current General Secretary (Primary Admin) can manage committee members and handover.',
         ),
       );
     }
@@ -359,12 +367,16 @@ class _CommitteeTermDetailScreenState
                 const SizedBox(height: AppSpacing.md),
                 DropdownButtonFormField<CommitteePosition>(
                   initialValue: selectedPos,
+                  isExpanded: true,
                   decoration: const InputDecoration(labelText: 'Position'),
                   items: positions
                       .map(
                         (p) => DropdownMenuItem(
                           value: p,
-                          child: Text('${p.title} (${p.groupName})'),
+                          child: Text(
+                            '${p.title} (${p.groupName})${(p.slug == 'president' || p.slug == 'treasurer') ? ' · Faculty only' : ''}',
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
                       )
                       .toList(),
@@ -372,6 +384,14 @@ class _CommitteeTermDetailScreenState
                     if (v != null) {
                       setSheetState(() {
                         selectedPos = v;
+                        final facultyOnly =
+                            v.slug == 'president' || v.slug == 'treasurer';
+                        if (facultyOnly &&
+                            selectedPerson != null &&
+                            selectedPerson!.kind != PersonKind.faculty) {
+                          selectedPerson = null;
+                          searchResults = const [];
+                        }
                         if (respCtrl.text.trim().isEmpty) {
                           respCtrl.text = v.defaultResponsibilities.join('\n');
                         }
@@ -379,14 +399,36 @@ class _CommitteeTermDetailScreenState
                     }
                   },
                 ),
+                if (selectedPos.slug == 'president' ||
+                    selectedPos.slug == 'treasurer') ...[
+                  const SizedBox(height: AppSpacing.xs),
+                  Text(
+                    'Faculty only — students cannot hold President or Treasurer (1 slot).',
+                    style: Theme.of(ctx)
+                        .textTheme
+                        .bodySmall
+                        ?.copyWith(color: AppColors.pendingText),
+                  ),
+                ] else if (selectedPos.slug == 'exec_member') ...[
+                  const SizedBox(height: AppSpacing.xs),
+                  Text(
+                    'Students only — max 2 per running batch (8 Executive Members total).',
+                    style: Theme.of(ctx).textTheme.bodySmall,
+                  ),
+                ],
                 const SizedBox(height: AppSpacing.md),
                 Row(
                   children: [
                     Expanded(
                       child: TextField(
                         controller: searchCtrl,
-                        decoration: const InputDecoration(
-                          labelText: 'Find person (name / reg no / email)',
+                        decoration: InputDecoration(
+                          labelText: (selectedPos.slug == 'president' ||
+                                  selectedPos.slug == 'treasurer')
+                              ? 'Find faculty (name / email)'
+                              : (selectedPos.slug == 'exec_member'
+                                  ? 'Find student (name / reg no / email)'
+                                  : 'Find person (name / reg no / email)'),
                           isDense: true,
                         ),
                       ),
@@ -398,10 +440,20 @@ class _CommitteeTermDetailScreenState
                           : () async {
                               setSheetState(() => searching = true);
                               try {
+                                final facultyOnly =
+                                    selectedPos.slug == 'president' ||
+                                        selectedPos.slug == 'treasurer';
+                                final studentOnly =
+                                    selectedPos.slug == 'exec_member';
                                 final page = await ref
                                     .read(appRepositoryProvider)
                                     .listPersons(
                                       q: searchCtrl.text.trim(),
+                                      kind: facultyOnly
+                                          ? PersonKind.faculty
+                                          : (studentOnly
+                                              ? PersonKind.student
+                                              : null),
                                       limit: 10,
                                     );
                                 if (ctx.mounted) {
@@ -487,6 +539,7 @@ class _CommitteeTermDetailScreenState
                     onPressed: saving || selectedPerson == null
                         ? null
                         : () async {
+                            var popped = false;
                             setSheetState(() => saving = true);
                             try {
                               final updatedList = existing
@@ -534,7 +587,10 @@ class _CommitteeTermDetailScreenState
                               if (term.status == TermStatus.active) {
                                 ref.invalidate(activeCommitteeProvider);
                               }
-                              if (ctx.mounted) Navigator.of(ctx).pop();
+                              if (ctx.mounted) {
+                                popped = true;
+                                Navigator.of(ctx).pop();
+                              }
                             } on ApiException catch (e) {
                               if (ctx.mounted) {
                                 ScaffoldMessenger.of(ctx).showSnackBar(
@@ -542,7 +598,7 @@ class _CommitteeTermDetailScreenState
                                 );
                               }
                             } finally {
-                              if (ctx.mounted) {
+                              if (!popped && ctx.mounted) {
                                 setSheetState(() => saving = false);
                               }
                             }
@@ -557,9 +613,11 @@ class _CommitteeTermDetailScreenState
       ),
     );
 
-    searchCtrl.dispose();
-    overrideCtrl.dispose();
-    respCtrl.dispose();
+    Future<void>.delayed(const Duration(milliseconds: 500), () {
+      searchCtrl.dispose();
+      overrideCtrl.dispose();
+      respCtrl.dispose();
+    });
   }
 
   Future<void> _removeMember(
@@ -573,7 +631,17 @@ class _CommitteeTermDetailScreenState
       message: 'Remove ${target.fullName} from ${term.name}?',
       confirmLabel: 'Remove',
     );
-    if (!ok) return;
+    if (!ok || !mounted) return;
+
+    final confirmedTwice = await showConfirmDialog(
+      context,
+      title: 'Are you sure?',
+      message:
+          'This will remove ${target.fullName} (${target.roleTitle}) from ${term.name}. Do you want to proceed?',
+      confirmLabel: 'Yes',
+      cancelLabel: 'No',
+    );
+    if (!confirmedTwice || !mounted) return;
 
     try {
       final remaining = existing
@@ -593,6 +661,9 @@ class _CommitteeTermDetailScreenState
           .replaceCommitteeMembers(term.id, remaining);
       ref.invalidate(committeeTermProvider(term.id));
       ref.invalidate(committeeTermsProvider);
+      if (term.status == TermStatus.active) {
+        ref.invalidate(activeCommitteeProvider);
+      }
     } on ApiException catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context)
@@ -683,6 +754,7 @@ class _CommitteeTermDetailScreenState
     if (stepUpToken == null || !mounted) return;
 
     try {
+      final currentUser = ref.read(authProvider).value;
       await ref.read(appRepositoryProvider).activateCommitteeTerm(
             term.id,
             gsPersonId: gsMember.personId,
@@ -692,6 +764,26 @@ class _CommitteeTermDetailScreenState
       ref.invalidate(committeeTermsProvider);
       ref.invalidate(committeeTermProvider(term.id));
       ref.invalidate(activeCommitteeProvider);
+
+      final isOutgoingGs =
+          currentUser != null &&
+          (currentUser.isPrimaryAdmin ||
+              currentUser.personId != gsMember.personId);
+
+      if (isOutgoingGs) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                'GS handover complete! ${gsMember.fullName} is now General Secretary. You have been logged out.',
+              ),
+            ),
+          );
+        }
+        await ref.read(authProvider.notifier).logout();
+        return;
+      }
+
       final refreshed = await ref.read(authProvider.notifier).refreshUser();
       if (!mounted) return;
 

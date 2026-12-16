@@ -191,12 +191,14 @@ Future<bool> showEventEditorSheet(
     ),
   );
 
-  titleCtrl.dispose();
-  venueCtrl.dispose();
-  orgCtrl.dispose();
-  descCtrl.dispose();
-  coverCtrl.dispose();
-  regCtrl.dispose();
+  Future<void>.delayed(const Duration(milliseconds: 500), () {
+    titleCtrl.dispose();
+    venueCtrl.dispose();
+    orgCtrl.dispose();
+    descCtrl.dispose();
+    coverCtrl.dispose();
+    regCtrl.dispose();
+  });
   return saved ?? false;
 }
 

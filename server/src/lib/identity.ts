@@ -176,19 +176,11 @@ export function classifyEmail(
     };
   }
 
-  // External alumni email
-  const genericEmailRegex = /^[a-z0-9._-]+@[a-z0-9.-]+\.[a-z]{2,}$/;
-  if (!genericEmailRegex.test(email) || email.includes('..') || domainPart.startsWith('.') || domainPart.endsWith('.')) {
-    throw new UnprocessableError('invalid_email', 'Email address format is invalid.');
-  }
-
-  return {
-    kind: 'alumni',
-    email,
-    regNo: null,
-    session: null,
-    deptCode: null,
-  };
+  // Only institutional SUST student and faculty email domains are permitted.
+  throw new UnprocessableError(
+    'invalid_email_domain',
+    `Only SUST student (@${studentDomain}) and faculty (@${facultyDomain}) emails are allowed. Personal email domains are not permitted.`,
+  );
 }
 
 export function validateAlumniRegNo(

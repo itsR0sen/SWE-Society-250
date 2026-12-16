@@ -506,6 +506,17 @@ final myMembershipProvider = FutureProvider<MyMembershipSummary>((ref) async {
   return ref.watch(appRepositoryProvider).getMyMembership();
 });
 
+final pendingMembershipRequestsProvider =
+    FutureProvider<List<MembershipRequestItem>>((ref) async {
+  final user = ref.watch(authProvider).value;
+  if (user == null || !user.isPrimaryAdmin) {
+    return const [];
+  }
+  return ref
+      .watch(appRepositoryProvider)
+      .listMembershipRequests(status: 'pending');
+});
+
 final membershipsProvider = FutureProvider.family<CursorPage<MembershipInfo>,
     ({String? q, MembershipStatus? status})>((ref, args) async {
   final user = ref.watch(authProvider).value;

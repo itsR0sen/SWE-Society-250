@@ -7,6 +7,7 @@ import '../../core/theme/app_theme.dart';
 import '../../core/widgets/common_widgets.dart';
 import '../events/academic_calendar_screen.dart';
 import '../events/events_screen.dart';
+import 'admin_membership_requests_screen.dart';
 import 'admin_queues_screen.dart';
 
 class AdminConsoleScreen extends ConsumerWidget {
@@ -31,7 +32,7 @@ class AdminConsoleScreen extends ConsumerWidget {
     final pendingPostsCount = showModQueues
         ? (ref.watch(pendingPostsProvider).value?.items.length ?? 0)
         : 0;
-    final pendingAchCount = showModQueues
+    final pendingAchCount = me.isAdmin
         ? (ref.watch(pendingAchievementsProvider).value?.items.length ?? 0)
         : 0;
     final pendingAlumniCount = showModQueues
@@ -48,6 +49,9 @@ class AdminConsoleScreen extends ConsumerWidget {
                 ?.items
                 .length ??
             0)
+        : 0;
+    final pendingMembershipReqsCount = me.isPrimaryAdmin
+        ? (ref.watch(pendingMembershipRequestsProvider).value?.length ?? 0)
         : 0;
     final reportsCount = me.canManageReports
         ? (ref.watch(reportsProvider).value?.items.length ?? 0)
@@ -121,17 +125,21 @@ class AdminConsoleScreen extends ConsumerWidget {
                 ),
               ),
               const Divider(),
-              ListTile(
-                title: const Text('Achievement queue'),
-                subtitle: const Text('Approve & set single featured achievement'),
-                trailing: _CountChevron(count: pendingAchCount),
-                onTap: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                    builder: (_) => const AdminAchievementQueueScreen(),
+              if (me.isAdmin) ...[
+                ListTile(
+                  title: const Text('Achievement queue'),
+                  subtitle: const Text(
+                    'Verify & approve or reject student achievements',
+                  ),
+                  trailing: _CountChevron(count: pendingAchCount),
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const AdminAchievementQueueScreen(),
+                    ),
                   ),
                 ),
-              ),
-              const Divider(),
+                const Divider(),
+              ],
               ListTile(
                 title: const Text('Alumni verification'),
                 trailing: _CountChevron(count: pendingAlumniCount),
@@ -204,17 +212,39 @@ class AdminConsoleScreen extends ConsumerWidget {
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => context.push('/admin/persons'),
               ),
+            ],
+            if (me.isPrimaryAdmin) ...[
+              const Divider(),
+              ListTile(
+                title: const Text('Membership requests'),
+                subtitle: const Text(
+                  'Approve or reject offline bank-payment requests (GS only)',
+                ),
+                trailing: _CountChevron(count: pendingMembershipReqsCount),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const AdminMembershipRequestsScreen(),
+                  ),
+                ),
+              ),
+              const Divider(),
+              ListTile(
+                title: const Text('Admin panel management'),
+                subtitle: const Text(
+                  'Add or remove admins (General Secretary only)',
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => context.push('/admin/admins'),
+              ),
               const Divider(),
               ListTile(
                 title: const Text('Committees & GS handover'),
                 subtitle: const Text(
-                  'Enter archived terms, edit drafts, and transfer GS authority',
+                  'Add/remove committee members, manage terms, and transfer GS authority (GS only)',
                 ),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => context.push('/admin/committees'),
               ),
-            ],
-            if (me.isPrimaryAdmin) ...[
               const Divider(),
               ListTile(
                 title: const Text('Identity & society settings'),

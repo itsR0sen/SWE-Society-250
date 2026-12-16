@@ -12,6 +12,7 @@ export interface CapturedOtpEmail {
 
 export interface Mailer {
   sendOtpEmail(params: { to: string; otp: string; purpose: OtpPurpose; fullName?: string }): Promise<void>;
+  sendBulkAccountCreatedEmail(params: { to: string; fullName: string; kind: string }): Promise<void>;
   getCapturedOtps(): readonly CapturedOtpEmail[];
   getLatestOtpFor(email: string, purpose?: OtpPurpose): string | null;
   clearCapturedOtps(): void;
@@ -46,7 +47,12 @@ export function clearGlobalCapturedOtps(): void {
 
 export function createMailer(options: CreateMailerOptions = {}): Mailer {
   const isTestEnv = env.NODE_ENV === 'test';
-  const shouldUseJsonTransport = options.useJsonTransport ?? isTestEnv;
+  const isLocalDevNoSmtp =
+    env.NODE_ENV === 'development' &&
+    env.SMTP_HOST === 'localhost' &&
+    env.SMTP_USER.length === 0;
+  const shouldUseJsonTransport =
+    options.useJsonTransport ?? (isTestEnv || isLocalDevNoSmtp);
   const shouldCapture = options.captureOutbox ?? isTestEnv;
 
   const transporter: Transporter = shouldUseJsonTransport
@@ -98,6 +104,10 @@ export function createMailer(options: CreateMailerOptions = {}): Mailer {
         text,
       });
 
+      if (isLocalDevNoSmtp) {
+        console.log(`[DEV MAILER] OTP for ${normalizedTo} (${purpose}): ${otp}`);
+      }
+
       if (shouldCapture) {
         const entry: CapturedOtpEmail = {
           to: normalizedTo,
@@ -108,6 +118,35 @@ export function createMailer(options: CreateMailerOptions = {}): Mailer {
         };
         captured.push(entry);
         globalCapturedOtps.push(entry);
+      }
+    },
+
+    async sendBulkAccountCreatedEmail({ to, fullName, kind }) {
+      const normalizedTo = to.trim().toLowerCase();
+      const subject = 'Your SUST SWE Society account has been created';
+      const greeting = fullName ? `Hello ${fullName},` : 'Hello,';
+      const text = [
+        greeting,
+        '',
+        `An account (${kind}) has been created for you on the SUST SWE Society app using ${normalizedTo}.`,
+        '',
+        'Your temporary initial password is the full prefix of your email address before the "@" symbol.',
+        'For your security, please sign in and reset your password as soon as possible.',
+        '',
+        'SUST SWE Society',
+      ].join('\n');
+
+      await transporter.sendMail({
+        from: env.SMTP_FROM,
+        to: normalizedTo,
+        subject,
+        text,
+      });
+
+      if (isLocalDevNoSmtp) {
+        console.log(
+          `[DEV MAILER] Account created email sent to ${normalizedTo} (${fullName}, ${kind}) — initial password is email prefix before "@"; advised to reset password ASAP.`,
+        );
       }
     },
 

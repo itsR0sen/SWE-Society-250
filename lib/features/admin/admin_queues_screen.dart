@@ -94,7 +94,9 @@ class AdminPostQueueScreen extends ConsumerWidget {
         ),
       ),
     );
-    customCtrl.dispose();
+    Future<void>.delayed(const Duration(milliseconds: 500), () {
+      customCtrl.dispose();
+    });
     if (reason == null) return;
     try {
       await ref.read(appRepositoryProvider).updatePost(
@@ -862,9 +864,11 @@ class _AdminMembershipsScreenState
       ),
     );
 
-    personSearchCtrl.dispose();
-    amountCtrl.dispose();
-    refCtrl.dispose();
+    Future<void>.delayed(const Duration(milliseconds: 500), () {
+      personSearchCtrl.dispose();
+      amountCtrl.dispose();
+      refCtrl.dispose();
+    });
   }
 
   @override

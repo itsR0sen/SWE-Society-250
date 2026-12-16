@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../features/admin/admin_committees_screen.dart';
 import '../../features/admin/admin_console_screen.dart';
+import '../../features/admin/admin_management_screen.dart';
 import '../../features/admin/admin_persons_screen.dart';
 import '../../features/admin/admin_settings_screen.dart';
 import '../../features/auth/auth_screen.dart';
@@ -91,7 +92,10 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       if (loc.startsWith('/admin') && !user.isCommitteeOrAbove) {
         return '/feed';
       }
-      if (loc == '/admin/settings' && !user.isPrimaryAdmin) {
+      if ((loc == '/admin/settings' ||
+              loc == '/admin/admins' ||
+              loc == '/admin/committees') &&
+          !user.isPrimaryAdmin) {
         return '/admin';
       }
       if (_authGateRoutes.contains(loc)) {
@@ -309,6 +313,11 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         parentNavigatorKey: _rootNavigatorKey,
         path: '/admin/committees',
         builder: (_, _) => const AdminCommitteesScreen(),
+      ),
+      GoRoute(
+        parentNavigatorKey: _rootNavigatorKey,
+        path: '/admin/admins',
+        builder: (_, _) => const AdminManagementScreen(),
       ),
       GoRoute(
         parentNavigatorKey: _rootNavigatorKey,

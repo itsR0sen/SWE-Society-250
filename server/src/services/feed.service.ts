@@ -390,7 +390,8 @@ export async function createPost(
     );
   }
 
-  const status: PostStatus = asSociety ? 'live' : 'pending';
+  const status: PostStatus =
+    asSociety || author.kind === 'faculty' ? 'live' : 'pending';
 
   return withTransaction(async (client) => {
     const insertRes = await client.query<{ id: string }>(

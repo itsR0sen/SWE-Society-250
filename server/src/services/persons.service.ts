@@ -1,6 +1,7 @@
 import type pg from 'pg';
 import { z } from 'zod';
 import { withTransaction } from '../db/pool.js';
+import { hashPassword } from '../lib/crypto.js';
 import {
   AppError,
   BadRequestError,
@@ -9,6 +10,7 @@ import {
   NotFoundError,
   UnprocessableError,
 } from '../lib/errors.js';
+import type { Mailer } from '../lib/mailer.js';
 import {
   classifyEmail,
   validateAlumniRegNo,
@@ -20,6 +22,7 @@ import {
 import {
   buildCursorPage,
   decodeCursor,
+  encodeCursor,
   parsePaginationQuery,
   type CursorPage,
 } from '../lib/pagination.js';
@@ -115,6 +118,7 @@ interface PersonDbRow {
   links: unknown;
   photo_url: string;
   created_at: Date | string;
+  created_at_cursor?: string;
   is_committee_member: boolean;
   has_active_membership: boolean | null;
   member_code: string | null;
@@ -143,6 +147,7 @@ const PERSON_SELECT_COLUMNS = `
   p.links,
   p.photo_url,
   p.created_at,
+  to_char(p.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at_cursor,
   EXISTS (
     SELECT 1
     FROM committee_members cm
@@ -480,6 +485,7 @@ export async function listPersonsAdmin(
 
   const statusParam = typeof query.status === 'string' ? query.status.trim() : undefined;
   const kindParam = typeof query.kind === 'string' ? query.kind.trim() : undefined;
+  const roleParam = typeof query.role === 'string' ? query.role.trim() : undefined;
 
   if (!isAdmin) {
     if (!isModerator || pendingApproval !== true) {
@@ -495,6 +501,13 @@ export async function listPersonsAdmin(
     !['unverified', 'pending_approval', 'active', 'suspended'].includes(statusParam)
   ) {
     throw new BadRequestError('validation_error', 'Invalid status filter.');
+  }
+  if (
+    roleParam !== undefined &&
+    roleParam !== '' &&
+    !['admin', 'moderator', 'advisor'].includes(roleParam)
+  ) {
+    throw new BadRequestError('validation_error', 'Invalid role filter.');
   }
 
   const { cursor, limit } = parsePaginationQuery(query);
@@ -527,6 +540,19 @@ export async function listPersonsAdmin(
     conditions.push(`(u.id IS NULL OR u.status <> 'pending_approval')`);
   }
 
+  if (roleParam) {
+    params.push(roleParam);
+    if (roleParam === 'admin') {
+      conditions.push(
+        `(EXISTS (SELECT 1 FROM person_roles pr WHERE pr.person_id = p.id AND pr.role = $${params.length}) OR EXISTS (SELECT 1 FROM society_state ss WHERE ss.id = 1 AND ss.primary_admin_person_id = p.id))`,
+      );
+    } else {
+      conditions.push(
+        `EXISTS (SELECT 1 FROM person_roles pr WHERE pr.person_id = p.id AND pr.role = $${params.length})`,
+      );
+    }
+  }
+
   if (cursor) {
     const decoded = decodeCursor(cursor, adminPersonsCursorSchema);
     params.push(decoded.createdAt, decoded.id);
@@ -545,11 +571,23 @@ export async function listPersonsAdmin(
     params,
   );
 
-  const items = res.rows.map(mapAdminPerson);
-  return buildCursorPage(items, limit, (item) => ({
-    createdAt: item.createdAt,
-    id: item.id,
-  }));
+  const hasMore = res.rows.length > limit;
+  const pageRows = hasMore ? res.rows.slice(0, limit) : res.rows;
+  const items = pageRows.map(mapAdminPerson);
+  const lastRow = pageRows[pageRows.length - 1];
+  const nextCursor =
+    hasMore && lastRow !== undefined
+      ? encodeCursor({
+          createdAt: lastRow.created_at_cursor ?? mapAdminPerson(lastRow).createdAt,
+          id: lastRow.id,
+        })
+      : null;
+
+  return {
+    items,
+    nextCursor,
+    hasMore,
+  };
 }
 
 const createPersonSchema = z
@@ -714,7 +752,10 @@ function validateAndResolveKindFields(
 
   if (typeof input.email === 'string') {
     const classified = classifyEmail(input.email, settings);
-    if (classified.kind !== kind) {
+    const validForKind =
+      classified.kind === kind ||
+      (kind === 'alumni' && classified.kind === 'student');
+    if (!validForKind) {
       throw new UnprocessableError(
         'invalid_fields_for_kind',
         `Email "${classified.email}" classifies as "${classified.kind}", expected "${kind}".`,
@@ -722,17 +763,17 @@ function validateAndResolveKindFields(
     }
     resolvedEmail = classified.email;
 
-    if (kind === 'student') {
+    if (kind === 'student' || kind === 'alumni') {
       if (typeof input.regNo === 'string' && input.regNo !== classified.regNo) {
         throw new UnprocessableError(
           'invalid_fields_for_kind',
-          `regNo "${input.regNo}" does not match student email regNo "${classified.regNo}".`,
+          `regNo "${input.regNo}" does not match SUST email regNo "${classified.regNo}".`,
         );
       }
       if (typeof input.session === 'string' && input.session !== classified.session) {
         throw new UnprocessableError(
           'invalid_fields_for_kind',
-          `session "${input.session}" does not match student email session "${classified.session}".`,
+          `session "${input.session}" does not match SUST email session "${classified.session}".`,
         );
       }
       resolvedRegNo = classified.regNo;
@@ -1092,6 +1133,20 @@ const EXPECTED_CSV_HEADERS = [
   'designation',
 ] as const;
 
+const STUDENT_ALUMNI_CSV_HEADERS = [
+  'full_name',
+  'email',
+  'reg_no',
+  'session',
+] as const;
+
+const FACULTY_CSV_HEADERS = [
+  'full_name',
+  'email',
+  'dept_code',
+  'designation',
+] as const;
+
 const MAX_CSV_BYTES = 100 * 1024;
 const MAX_CSV_ROWS = 500;
 
@@ -1171,6 +1226,8 @@ export async function importPersonsCsv(
   rawBody: unknown,
   isTextCsv: boolean,
   dryRun: boolean,
+  targetKind?: PersonKind,
+  mailer?: Mailer,
 ): Promise<CsvImportResult> {
   let csvText: string;
   if (isTextCsv) {
@@ -1191,14 +1248,21 @@ export async function importPersonsCsv(
     throw new BadRequestError('invalid_csv', 'CSV payload is empty.');
   }
 
+  const expectedHeaders: readonly string[] =
+    targetKind === 'faculty'
+      ? FACULTY_CSV_HEADERS
+      : targetKind === 'student' || targetKind === 'alumni'
+        ? STUDENT_ALUMNI_CSV_HEADERS
+        : EXPECTED_CSV_HEADERS;
+
   const headers = parsedRows[0]!.map((h) => h.normalize('NFC').trim());
   const headersMatch =
-    headers.length === EXPECTED_CSV_HEADERS.length &&
-    EXPECTED_CSV_HEADERS.every((expected, idx) => headers[idx] === expected);
+    headers.length === expectedHeaders.length &&
+    expectedHeaders.every((expected, idx) => headers[idx] === expected);
   if (!headersMatch) {
     throw new BadRequestError(
       'invalid_csv_headers',
-      `CSV headers must exactly match: ${EXPECTED_CSV_HEADERS.join(',')}`,
+      `CSV headers must exactly match: ${expectedHeaders.join(',')}`,
     );
   }
 
@@ -1222,22 +1286,48 @@ export async function importPersonsCsv(
   for (let i = 0; i < dataRows.length; i += 1) {
     const rowNum = i + 1;
     const cols = dataRows[i]!;
-    if (cols.length !== EXPECTED_CSV_HEADERS.length) {
+    if (cols.length !== expectedHeaders.length) {
       errors.push({
         row: rowNum,
         code: 'invalid_column_count',
-        message: `Expected ${EXPECTED_CSV_HEADERS.length} columns, got ${cols.length}.`,
+        message: `Expected ${expectedHeaders.length} columns, got ${cols.length}.`,
       });
       continue;
     }
 
-    const rawFullName = cols[0]!.normalize('NFC').trim();
-    const rawKind = cols[1]!.normalize('NFC').trim().toLowerCase();
-    const rawEmail = cols[2]!.normalize('NFC').trim();
-    const rawRegNo = cols[3]!.normalize('NFC').trim();
-    const rawSession = cols[4]!.normalize('NFC').trim();
-    const rawDeptCode = cols[5]!.normalize('NFC').trim().toLowerCase();
-    const rawDesignation = cols[6]!.normalize('NFC').trim();
+    let rawFullName: string;
+    let rawKind: string;
+    let rawEmail: string;
+    let rawRegNo: string;
+    let rawSession: string;
+    let rawDeptCode: string;
+    let rawDesignation: string;
+
+    if (targetKind === 'student' || targetKind === 'alumni') {
+      rawFullName = cols[0]!.normalize('NFC').trim();
+      rawKind = targetKind;
+      rawEmail = cols[1]!.normalize('NFC').trim();
+      rawRegNo = cols[2]!.normalize('NFC').trim();
+      rawSession = cols[3]!.normalize('NFC').trim();
+      rawDeptCode = '';
+      rawDesignation = '';
+    } else if (targetKind === 'faculty') {
+      rawFullName = cols[0]!.normalize('NFC').trim();
+      rawKind = 'faculty';
+      rawEmail = cols[1]!.normalize('NFC').trim();
+      rawRegNo = '';
+      rawSession = '';
+      rawDeptCode = cols[2]!.normalize('NFC').trim().toLowerCase();
+      rawDesignation = cols[3]!.normalize('NFC').trim();
+    } else {
+      rawFullName = cols[0]!.normalize('NFC').trim();
+      rawKind = cols[1]!.normalize('NFC').trim().toLowerCase();
+      rawEmail = cols[2]!.normalize('NFC').trim();
+      rawRegNo = cols[3]!.normalize('NFC').trim();
+      rawSession = cols[4]!.normalize('NFC').trim();
+      rawDeptCode = cols[5]!.normalize('NFC').trim().toLowerCase();
+      rawDesignation = cols[6]!.normalize('NFC').trim();
+    }
 
     if (rawFullName.length < 2 || rawFullName.length > 120) {
       errors.push({
@@ -1399,14 +1489,26 @@ export async function importPersonsCsv(
   }
 
   let createdCount = 0;
+  const accountsToNotify: Array<{ email: string; fullName: string; kind: PersonKind }> = [];
 
   if (!dryRun && preparedCreates.length > 0) {
+    // Pre-hash initial passwords (full email prefix before '@') outside the DB transaction
+    const passwordHashes = new Map<string, string>();
+    for (const item of preparedCreates) {
+      if (item.email) {
+        const atIdx = item.email.indexOf('@');
+        const prefix = atIdx > 0 ? item.email.slice(0, atIdx) : item.email;
+        passwordHashes.set(item.email, await hashPassword(prefix));
+      }
+    }
+
     await withTransaction(async (client) => {
       for (const item of preparedCreates) {
-        await client.query(
+        const personRes = await client.query<{ id: string }>(
           `INSERT INTO persons (
              full_name, kind, email, reg_no, session, dept_code, designation, created_by_person_id
-           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+           RETURNING id`,
           [
             item.fullName,
             item.kind,
@@ -1418,6 +1520,24 @@ export async function importPersonsCsv(
             actorPersonId,
           ],
         );
+
+        const newPersonId = personRes.rows[0]!.id;
+        if (item.email) {
+          const passwordHash = passwordHashes.get(item.email)!;
+          await client.query(
+            `INSERT INTO users (
+               person_id, email, password_hash, email_verified, status, onboarding_complete,
+               approved_by_person_id, approved_at
+             ) VALUES ($1, $2, $3, TRUE, 'active', TRUE, $4, NOW())
+             ON CONFLICT (email) DO NOTHING`,
+            [newPersonId, item.email, passwordHash, actorPersonId],
+          );
+          accountsToNotify.push({
+            email: item.email,
+            fullName: item.fullName,
+            kind: item.kind,
+          });
+        }
         createdCount += 1;
       }
 
@@ -1431,9 +1551,27 @@ export async function importPersonsCsv(
           createdCount,
           skippedCount,
           errorCount: errors.length,
+          accountsCreated: accountsToNotify.length,
         },
       });
     }, pool);
+
+    if (mailer && accountsToNotify.length > 0) {
+      for (const acct of accountsToNotify) {
+        try {
+          await mailer.sendBulkAccountCreatedEmail({
+            to: acct.email,
+            fullName: acct.fullName,
+            kind: acct.kind,
+          });
+        } catch (mailErr) {
+          console.error(
+            `[importPersonsCsv] Failed to send welcome email to ${acct.email}:`,
+            mailErr instanceof Error ? mailErr.message : mailErr,
+          );
+        }
+      }
+    }
   }
 
   return {

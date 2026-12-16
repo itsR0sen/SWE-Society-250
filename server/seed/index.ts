@@ -34,9 +34,21 @@ export const COMMITTEE_POSITIONS_SEED: readonly PositionSeed[] = [
     allowMultiple: false,
     sortOrder: 1,
     defaultResponsibilities: [
-      'Leads the executive committee and represents SUST SWE Society',
+      'Faculty head leading the executive committee and representing SUST SWE Society',
       'Approves annual budget, flagship events, and external partnerships',
       'Oversees smooth committee handover at the end of the term',
+    ],
+  },
+  {
+    slug: 'treasurer',
+    title: 'Treasurer',
+    groupName: 'Leadership',
+    isGs: false,
+    allowMultiple: false,
+    sortOrder: 2,
+    defaultResponsibilities: [
+      'Faculty treasurer overseeing society accounts and event expense ledgers',
+      'Verifies membership fee records and annual financial transparency reports',
     ],
   },
   {
@@ -44,10 +56,10 @@ export const COMMITTEE_POSITIONS_SEED: readonly PositionSeed[] = [
     title: 'Vice President',
     groupName: 'Leadership',
     isGs: false,
-    allowMultiple: true,
-    sortOrder: 2,
+    allowMultiple: false,
+    sortOrder: 3,
     defaultResponsibilities: [
-      'Supports the President in society leadership and external representation',
+      'Supports the President in society leadership and student representation',
       'Coordinates cross-committee initiatives and event oversight',
     ],
   },
@@ -57,36 +69,23 @@ export const COMMITTEE_POSITIONS_SEED: readonly PositionSeed[] = [
     groupName: 'Leadership',
     isGs: true,
     allowMultiple: false,
-    sortOrder: 3,
+    sortOrder: 4,
     defaultResponsibilities: [
       'Runs committee meetings and tracks official action items',
       'Handles official notices, room bookings, and department correspondence',
-      'Reviews society-route anonymous concerns and coordinates escalation',
+      'Manages admin appointments, committee handover, and society-route concerns',
     ],
   },
   {
     slug: 'joint_gs',
-    title: 'Joint General Secretary',
-    groupName: 'Leadership',
-    isGs: false,
-    allowMultiple: true,
-    sortOrder: 4,
-    defaultResponsibilities: [
-      'Assists the General Secretary with daily society operations and documentation',
-      'Coordinates communications across batches and sub-committees',
-    ],
-  },
-  {
-    slug: 'treasurer',
-    title: 'Treasurer',
+    title: 'Assistant General Secretary',
     groupName: 'Leadership',
     isGs: false,
     allowMultiple: false,
     sortOrder: 5,
     defaultResponsibilities: [
-      'Verifies membership fee payments and updates member records',
-      'Maintains society accounts and event expense ledgers',
-      'Publishes semester financial summary for transparency',
+      'Assists the General Secretary with daily society operations and documentation',
+      'Coordinates communications across batches and sub-committees',
     ],
   },
   {
@@ -94,36 +93,22 @@ export const COMMITTEE_POSITIONS_SEED: readonly PositionSeed[] = [
     title: 'Organizing Secretary',
     groupName: 'Secretaries',
     isGs: false,
-    allowMultiple: true,
+    allowMultiple: false,
     sortOrder: 10,
     defaultResponsibilities: [
-      'Coordinates venue setup, volunteers, and logistics for events',
+      'Coordinates venue setup, volunteers, and logistics for department events',
       'Manages alumni meetups and orientation sessions for new batches',
     ],
   },
   {
-    slug: 'office_sec',
-    title: 'Office Secretary',
+    slug: 'asst_organizing_sec',
+    title: 'Assistant Organizing Secretary',
     groupName: 'Secretaries',
     isGs: false,
     allowMultiple: false,
     sortOrder: 11,
     defaultResponsibilities: [
-      'Maintains official society records, meeting minutes, and archives',
-      'Manages society office inventory and correspondence logs',
-    ],
-  },
-  {
-    slug: 'publication_sec',
-    title: 'Tech & Publication Secretary',
-    groupName: 'Secretaries',
-    isGs: false,
-    allowMultiple: true,
-    sortOrder: 12,
-    defaultResponsibilities: [
-      'Maintains society digital platforms and moderates feed posts',
-      'Organizes workshops, coding contests, and hackathon logistics',
-      'Publishes achievement highlights and event recaps',
+      'Supports the Organizing Secretary with event logistics and volunteer teams',
     ],
   },
   {
@@ -131,23 +116,45 @@ export const COMMITTEE_POSITIONS_SEED: readonly PositionSeed[] = [
     title: 'Sports Secretary',
     groupName: 'Secretaries',
     isGs: false,
-    allowMultiple: true,
-    sortOrder: 13,
+    allowMultiple: false,
+    sortOrder: 12,
     defaultResponsibilities: [
       'Organizes inter-batch and intra-department sports tournaments',
       'Coordinates equipment and team registrations for university sports events',
     ],
   },
   {
-    slug: 'cultural_sec',
-    title: 'Cultural Secretary',
+    slug: 'asst_sports_sec',
+    title: 'Assistant Sports Secretary',
     groupName: 'Secretaries',
     isGs: false,
-    allowMultiple: true,
+    allowMultiple: false,
+    sortOrder: 13,
+    defaultResponsibilities: [
+      'Assists the Sports Secretary with tournament scheduling and equipment',
+    ],
+  },
+  {
+    slug: 'publication_sec',
+    title: 'Publication Secretary',
+    groupName: 'Secretaries',
+    isGs: false,
+    allowMultiple: false,
     sortOrder: 14,
     defaultResponsibilities: [
-      'Plans cultural programs, annual picnics, and batch farewell events',
-      'Coordinates student performers and stage logistics',
+      'Manages society publications, digital announcements, and event recaps',
+      'Publishes achievement highlights and department newsletters',
+    ],
+  },
+  {
+    slug: 'asst_publication_sec',
+    title: 'Assistant Publication Secretary',
+    groupName: 'Secretaries',
+    isGs: false,
+    allowMultiple: false,
+    sortOrder: 15,
+    defaultResponsibilities: [
+      'Supports the Publication Secretary with content writing, design, and recaps',
     ],
   },
   {
@@ -158,7 +165,7 @@ export const COMMITTEE_POSITIONS_SEED: readonly PositionSeed[] = [
     allowMultiple: true,
     sortOrder: 20,
     defaultResponsibilities: [
-      'Supports executive committee initiatives and batch outreach',
+      'Represents their batch on the executive committee (2 per batch, 8 total)',
       'Assists secretaries with event coordination and member engagement',
     ],
   },
@@ -196,6 +203,13 @@ export async function seedWithClient(client: pg.PoolClient): Promise<void> {
       ],
     );
   }
+
+  // Remove obsolete unreferenced positions not in the official society structure
+  await client.query(
+    `DELETE FROM committee_positions cp
+     WHERE cp.slug IN ('office_sec', 'cultural_sec')
+       AND NOT EXISTS (SELECT 1 FROM committee_members cm WHERE cm.position_id = cp.id)`,
+  );
 }
 
 export async function seedDatabase(databaseUrl?: string): Promise<void> {

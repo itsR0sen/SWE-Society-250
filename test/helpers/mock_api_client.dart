@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:dio/dio.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/misc.dart';
 import 'package:sust_swe_society/core/network/api_client.dart';
 import 'package:sust_swe_society/core/network/token_store.dart';
 import 'package:sust_swe_society/core/providers/app_providers.dart';
@@ -1119,11 +1119,18 @@ class MockApiServer {
 
       final q = (query['q'] as String? ?? '').toLowerCase();
       final kind = query['kind'] as String?;
+      final role = query['role'] as String?;
       final list = persons.values
           .where((p) => kind == null || p['kind'] == kind)
           .where(
             (p) => !pendingOnly || p['userStatus'] == 'pending_approval',
           )
+          .where((p) {
+            if (role == null || role.isEmpty) return true;
+            final roles = (p['roles'] as List?) ?? const [];
+            if (role == 'admin' && p['id'] == primaryAdminPersonId) return true;
+            return roles.contains(role);
+          })
           .where((p) =>
               q.isEmpty ||
               (p['fullName'] as String).toLowerCase().contains(q) ||

@@ -184,9 +184,12 @@ export async function createAchievement(
     imageUrl?: string | null;
   },
 ): Promise<AchievementItem> {
-  const isMod = isModeratorOrAdmin(actor.roles);
-  const status: PostStatus = isMod ? 'live' : 'pending';
-  const moderatedBy = isMod ? actor.personId : null;
+  const autoPublish =
+    actor.kind === 'faculty' ||
+    actor.isPrimaryAdmin ||
+    actor.roles.includes('admin');
+  const status: PostStatus = autoPublish ? 'live' : 'pending';
+  const moderatedBy = autoPublish ? actor.personId : null;
 
   const res = await pool.query<AchievementRow>(
     `INSERT INTO achievements (

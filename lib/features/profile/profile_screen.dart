@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../core/models/models.dart';
+import '../../core/network/api_client.dart';
 import '../../core/providers/app_providers.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/formatters.dart';
@@ -53,6 +54,98 @@ class ProfileScreen extends ConsumerWidget {
       if (user.isAdvisor) 'Advisor',
       if (user.isCommitteeMember) 'Committee',
     ];
+  }
+
+  Future<void> _openMembershipRequestDialog(
+    BuildContext context,
+    WidgetRef ref,
+    int feeBdt,
+  ) async {
+    final refCtrl = TextEditingController();
+    bool submitting = false;
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('Request society membership'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Already deposited the ৳$feeBdt membership fee at the bank? Submit this request to the current General Secretary for approval.',
+              ),
+              const SizedBox(height: AppSpacing.md),
+              TextField(
+                controller: refCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Bank slip / receipt reference (optional)',
+                  hintText: 'e.g. Sonali Bank slip #12345',
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: submitting ? null : () => Navigator.of(ctx).pop(),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: submitting
+                  ? null
+                  : () async {
+                      var popped = false;
+                      setDialogState(() => submitting = true);
+                      try {
+                        await ref
+                            .read(appRepositoryProvider)
+                            .requestMembership(bankReference: refCtrl.text);
+                        ref.invalidate(myMembershipProvider);
+                        if (ctx.mounted) {
+                          popped = true;
+                          Navigator.of(ctx).pop();
+                        }
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text(
+                                'Membership request sent to the General Secretary.',
+                              ),
+                            ),
+                          );
+                        }
+                      } on ApiException catch (e) {
+                        if (ctx.mounted) {
+                          ScaffoldMessenger.of(ctx).showSnackBar(
+                            SnackBar(content: Text(e.message)),
+                          );
+                        }
+                      } finally {
+                        if (!popped && ctx.mounted) {
+                          setDialogState(() => submitting = false);
+                        }
+                      }
+                    },
+              child: submitting
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : const Text('Send request'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    Future<void>.delayed(const Duration(milliseconds: 500), () {
+      refCtrl.dispose();
+    });
   }
 
   @override
@@ -197,14 +290,53 @@ class ProfileScreen extends ConsumerWidget {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            "You're not a paid member yet — ৳${settings.membershipFeeBdt}",
+                            membership?.latestRequest?.isPending == true
+                                ? 'Membership request pending GS approval'
+                                : "You're not a paid member yet — ৳${settings.membershipFeeBdt}",
                             style: text.titleSmall?.merge(AppTheme.tabular),
                           ),
                           const SizedBox(height: 4),
-                          Text(
-                            'Pay the membership fee to the Treasurer to unlock posting and your digital Member ID.',
-                            style: text.bodySmall,
-                          ),
+                          if (membership?.latestRequest?.isPending == true) ...[
+                            Text(
+                              'Your offline bank payment request has been sent to the current General Secretary for review.',
+                              style: text.bodySmall,
+                            ),
+                            if (membership!.latestRequest!.bankReference.isNotEmpty) ...[
+                              const SizedBox(height: 4),
+                              Text(
+                                'Bank ref: ${membership.latestRequest!.bankReference}',
+                                style: text.bodySmall,
+                              ),
+                            ],
+                          ] else ...[
+                            Text(
+                              'Pay the membership fee via bank, then request membership from your account for General Secretary approval.',
+                              style: text.bodySmall,
+                            ),
+                            if (membership?.latestRequest?.isRejected == true) ...[
+                              const SizedBox(height: 6),
+                              Text(
+                                membership!.latestRequest!.rejectReason != null &&
+                                        membership.latestRequest!.rejectReason!.isNotEmpty
+                                    ? 'Previous request rejected: ${membership.latestRequest!.rejectReason}'
+                                    : 'Your previous membership request was rejected. You can request again.',
+                                style: text.bodySmall
+                                    ?.copyWith(color: AppColors.pendingText),
+                              ),
+                            ],
+                            const SizedBox(height: AppSpacing.md),
+                            SizedBox(
+                              width: double.infinity,
+                              child: FilledButton(
+                                onPressed: () => _openMembershipRequestDialog(
+                                  context,
+                                  ref,
+                                  settings.membershipFeeBdt,
+                                ),
+                                child: const Text('Request membership'),
+                              ),
+                            ),
+                          ],
                         ],
                       ),
                     ),

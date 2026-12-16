@@ -491,11 +491,16 @@ export async function replaceCommitteeMembers(
       }
     }
 
-    // Verify all persons exist
+    // Verify all persons exist & enforce position eligibility + Executive Member caps
     if (members.length > 0) {
       const personIds = members.map((m) => m.personId);
-      const personsRes = await client.query<{ id: string }>(
-        `SELECT id FROM persons WHERE id = ANY($1::uuid[])`,
+      const personsRes = await client.query<{
+        id: string;
+        kind: 'student' | 'faculty' | 'alumni';
+        full_name: string;
+        session: string | null;
+      }>(
+        `SELECT id, kind, full_name, session FROM persons WHERE id = ANY($1::uuid[])`,
         [personIds],
       );
       if (personsRes.rows.length !== personIds.length) {
@@ -503,6 +508,45 @@ export async function replaceCommitteeMembers(
           'person_not_found',
           'One or more specified persons do not exist.',
         );
+      }
+
+      const facultyOnlySlugs = new Set(['president', 'treasurer']);
+      const personById = new Map(personsRes.rows.map((r) => [r.id, r]));
+      let execMemberCount = 0;
+      const execBatchCounts = new Map<string, number>();
+
+      for (const m of members) {
+        const pos = posById.get(m.positionId)!;
+        const person = personById.get(m.personId)!;
+        if (facultyOnlySlugs.has(pos.slug) && person.kind !== 'faculty') {
+          throw new UnprocessableError(
+            'faculty_only_position',
+            `Position "${pos.title}" is only for faculty members ("${person.full_name}" is a ${person.kind}).`,
+          );
+        }
+        if (pos.slug === 'exec_member') {
+          if (person.kind !== 'student' || !person.session) {
+            throw new UnprocessableError(
+              'student_only_position',
+              `Executive Member position is for currently running student batches only ("${person.full_name}" is not a student with a batch).`,
+            );
+          }
+          execMemberCount += 1;
+          if (execMemberCount > 8) {
+            throw new ConflictError(
+              'exec_member_limit_exceeded',
+              'A committee term can have at most 8 Executive Members (2 from each running batch).',
+            );
+          }
+          const batchCount = (execBatchCounts.get(person.session) ?? 0) + 1;
+          if (batchCount > 2) {
+            throw new ConflictError(
+              'exec_member_batch_limit_exceeded',
+              `Batch ${person.session} already has 2 Executive Members (maximum 2 per batch).`,
+            );
+          }
+          execBatchCounts.set(person.session, batchCount);
+        }
       }
     }
 
@@ -690,6 +734,24 @@ export async function activateCommitteeTerm(
       await client.query(
         `DELETE FROM person_roles
          WHERE person_id = $1 AND role = 'admin'`,
+        [fromPersonId],
+      );
+    }
+
+    // Revoke outgoing GS active sessions so they are automatically logged out
+    if (fromPersonId !== null && fromPersonId !== gsPersonId) {
+      await client.query(
+        `UPDATE users
+         SET token_version = token_version + 1,
+             updated_at = NOW()
+         WHERE person_id = $1`,
+        [fromPersonId],
+      );
+      await client.query(
+        `UPDATE refresh_tokens
+         SET revoked_at = NOW()
+         WHERE user_id = (SELECT id FROM users WHERE person_id = $1)
+           AND revoked_at IS NULL`,
         [fromPersonId],
       );
     }

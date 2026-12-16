@@ -276,6 +276,7 @@ export function requireMember(req: Request, _res: Response, next: NextFunction):
     return;
   }
   const allowed =
+    req.user.kind === 'faculty' ||
     req.user.isPaidMember ||
     req.user.isCommitteeMember ||
     req.user.roles.includes('moderator') ||

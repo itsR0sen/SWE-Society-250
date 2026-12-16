@@ -80,6 +80,7 @@ abstract interface class AppRepository {
     PersonKind? kind,
     UserStatus? status,
     bool? pendingApproval,
+    PersonRole? role,
     String? cursor,
     int limit = 20,
   });
@@ -92,8 +93,9 @@ abstract interface class AppRepository {
   Future<CsvImportResult> importPersonsCsv({
     required String csv,
     required bool dryRun,
+    PersonKind? kind,
   });
-  Future<void> grantRole(
+  Future<PersonSummary> grantRole(
     String personId,
     PersonRole role, {
     String? stepUpToken,
@@ -139,6 +141,15 @@ abstract interface class AppRepository {
 
   // ==================== MEMBERSHIPS ====================
   Future<MyMembershipSummary> getMyMembership();
+  Future<MembershipRequestItem> requestMembership({String? bankReference});
+  Future<List<MembershipRequestItem>> listMembershipRequests({
+    String status = 'pending',
+  });
+  Future<MembershipRequestItem> reviewMembershipRequest(
+    String requestId, {
+    required bool approved,
+    String? rejectReason,
+  });
   Future<CursorPage<MembershipInfo>> listMemberships({
     String? q,
     MembershipStatus? status,

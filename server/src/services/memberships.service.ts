@@ -1,7 +1,7 @@
 import type pg from 'pg';
 import { z } from 'zod';
 import { withTransaction } from '../db/pool.js';
-import { BadRequestError, NotFoundError } from '../lib/errors.js';
+import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from '../lib/errors.js';
 import {
   buildCursorPage,
   decodeCursor,
@@ -38,11 +38,29 @@ export interface MembershipPaymentItem {
   paidAt: string;
 }
 
+export type MembershipRequestStatus = 'pending' | 'approved' | 'rejected';
+
+export interface MembershipRequestItem {
+  id: string;
+  personId: string;
+  personName: string;
+  personEmail: string | null;
+  personRegNo: string | null;
+  personSession: string | null;
+  personPhotoUrl: string;
+  bankReference: string;
+  status: MembershipRequestStatus;
+  rejectReason: string | null;
+  reviewedAt: string | null;
+  createdAt: string;
+}
+
 export interface MyMembershipResponse {
   isPaidMember: boolean;
   source: 'membership' | 'committee' | 'none';
   membership: MembershipItem | null;
   payments: MembershipPaymentItem[];
+  latestRequest: MembershipRequestItem | null;
 }
 
 interface MembershipDbRow {
@@ -153,6 +171,18 @@ export async function getMyMembership(
     [personId],
   );
 
+  const latestReqRes = await db.query<MembershipRequestDbRow>(
+    `SELECT r.id, r.person_id, p.full_name AS person_name, p.email AS person_email,
+            p.reg_no AS person_reg_no, p.session AS person_session, p.photo_url AS person_photo_url,
+            r.bank_reference, r.status, r.reject_reason, r.reviewed_at, r.created_at
+     FROM membership_requests r
+     JOIN persons p ON p.id = r.person_id
+     WHERE r.person_id = $1
+     ORDER BY r.created_at DESC
+     LIMIT 1`,
+    [personId],
+  );
+
   const source: 'membership' | 'committee' | 'none' = hasActiveMembership
     ? 'membership'
     : isCommitteeMember
@@ -164,6 +194,7 @@ export async function getMyMembership(
     source,
     membership,
     payments: paymentsRes.rows.map(mapPayment),
+    latestRequest: latestReqRes.rows[0] ? mapMembershipRequest(latestReqRes.rows[0]) : null,
   };
 }
 
@@ -410,4 +441,301 @@ export async function updateMembership(
   }, pool);
 
   return getMembershipById(pool, validId);
+}
+
+interface MembershipRequestDbRow {
+  id: string;
+  person_id: string;
+  person_name: string;
+  person_email: string | null;
+  person_reg_no: string | null;
+  person_session: string | null;
+  person_photo_url: string;
+  bank_reference: string;
+  status: MembershipRequestStatus;
+  reject_reason: string | null;
+  reviewed_at: Date | string | null;
+  created_at: Date | string;
+}
+
+function mapMembershipRequest(row: MembershipRequestDbRow): MembershipRequestItem {
+  return {
+    id: row.id,
+    personId: row.person_id,
+    personName: row.person_name,
+    personEmail: row.person_email,
+    personRegNo: row.person_reg_no,
+    personSession: row.person_session,
+    personPhotoUrl: row.person_photo_url,
+    bankReference: row.bank_reference,
+    status: row.status,
+    rejectReason: row.reject_reason,
+    reviewedAt: row.reviewed_at ? toIso(row.reviewed_at) : null,
+    createdAt: toIso(row.created_at),
+  };
+}
+
+const createMembershipRequestSchema = z
+  .object({
+    bankReference: nfcTrimmedString(0, 160).optional(),
+  })
+  .strict();
+
+const reviewMembershipRequestSchema = z
+  .object({
+    approved: z.boolean(),
+    rejectReason: nfcTrimmedString(0, 300).optional(),
+  })
+  .strict();
+
+export async function createMembershipRequest(
+  pool: pg.Pool,
+  personId: string,
+  personKind: string,
+  rawBody: unknown,
+): Promise<MembershipRequestItem> {
+  if (personKind !== 'student') {
+    throw new ForbiddenError(
+      'students_only',
+      'Only students need to submit a membership request.',
+    );
+  }
+
+  const data = createMembershipRequestSchema.parse(rawBody ?? {});
+  const bankRef = data.bankReference ?? '';
+
+  const requestId = await withTransaction(async (client) => {
+    const activeMem = await client.query<{ id: string }>(
+      `SELECT id FROM memberships
+       WHERE person_id = $1 AND status = 'active'
+         AND (paid_until IS NULL OR paid_until >= CURRENT_DATE)`,
+      [personId],
+    );
+    if (activeMem.rows.length > 0) {
+      throw new ConflictError('already_paid_member', 'You already have an active society membership.');
+    }
+
+    const existingPending = await client.query<{ id: string }>(
+      `SELECT id FROM membership_requests WHERE person_id = $1 AND status = 'pending'`,
+      [personId],
+    );
+    if (existingPending.rows.length > 0) {
+      throw new ConflictError(
+        'request_already_pending',
+        'You already have a membership request waiting for General Secretary review.',
+      );
+    }
+
+    const ins = await client.query<{ id: string }>(
+      `INSERT INTO membership_requests (person_id, bank_reference, status)
+       VALUES ($1, $2, 'pending')
+       RETURNING id`,
+      [personId, bankRef],
+    );
+    const reqId = ins.rows[0]!.id;
+
+    // Notify current GS (primary admin)
+    const gsRes = await client.query<{ primary_admin_person_id: string | null }>(
+      `SELECT primary_admin_person_id FROM society_state WHERE id = 1`,
+    );
+    const gsPersonId = gsRes.rows[0]?.primary_admin_person_id;
+    const studentRes = await client.query<{ full_name: string; reg_no: string | null }>(
+      `SELECT full_name, reg_no FROM persons WHERE id = $1`,
+      [personId],
+    );
+    const studentName = studentRes.rows[0]?.full_name ?? 'A student';
+    const studentReg = studentRes.rows[0]?.reg_no ? ` (${studentRes.rows[0]!.reg_no})` : '';
+
+    if (gsPersonId && gsPersonId !== personId) {
+      await client.query(
+        `INSERT INTO notifications (recipient_person_id, type, title, body, entity_type, entity_id)
+         VALUES ($1, 'membership_request', 'New membership request', $2, 'membership', $3)`,
+        [
+          gsPersonId,
+          `${studentName}${studentReg} requested society membership after offline bank payment.`,
+          reqId,
+        ],
+      );
+    }
+
+    return reqId;
+  }, pool);
+
+  const rowRes = await pool.query<MembershipRequestDbRow>(
+    `SELECT r.id, r.person_id, p.full_name AS person_name, p.email AS person_email,
+            p.reg_no AS person_reg_no, p.session AS person_session, p.photo_url AS person_photo_url,
+            r.bank_reference, r.status, r.reject_reason, r.reviewed_at, r.created_at
+     FROM membership_requests r
+     JOIN persons p ON p.id = r.person_id
+     WHERE r.id = $1`,
+    [requestId],
+  );
+  return mapMembershipRequest(rowRes.rows[0]!);
+}
+
+export async function listMembershipRequests(
+  pool: pg.Pool,
+  query: Record<string, unknown>,
+): Promise<MembershipRequestItem[]> {
+  const statusRaw = typeof query.status === 'string' ? query.status.trim().toLowerCase() : 'pending';
+  const validStatus: MembershipRequestStatus =
+    statusRaw === 'approved' || statusRaw === 'rejected' ? statusRaw : 'pending';
+
+  const res = await pool.query<MembershipRequestDbRow>(
+    `SELECT r.id, r.person_id, p.full_name AS person_name, p.email AS person_email,
+            p.reg_no AS person_reg_no, p.session AS person_session, p.photo_url AS person_photo_url,
+            r.bank_reference, r.status, r.reject_reason, r.reviewed_at, r.created_at
+     FROM membership_requests r
+     JOIN persons p ON p.id = r.person_id
+     WHERE r.status = $1
+     ORDER BY r.created_at DESC`,
+    [validStatus],
+  );
+  return res.rows.map(mapMembershipRequest);
+}
+
+export async function reviewMembershipRequest(
+  pool: pg.Pool,
+  gsPersonId: string,
+  requestId: string,
+  rawBody: unknown,
+): Promise<MembershipRequestItem> {
+  const validId = uuidSchema.parse(requestId);
+  const data = reviewMembershipRequestSchema.parse(rawBody);
+
+  await withTransaction(async (client) => {
+    const reqRes = await client.query<{
+      id: string;
+      person_id: string;
+      bank_reference: string;
+      status: MembershipRequestStatus;
+    }>(
+      `SELECT id, person_id, bank_reference, status
+       FROM membership_requests
+       WHERE id = $1
+       FOR UPDATE`,
+      [validId],
+    );
+    const existing = reqRes.rows[0];
+    if (!existing) {
+      throw new NotFoundError('request_not_found', 'Membership request not found.');
+    }
+    if (existing.status !== 'pending') {
+      throw new ConflictError('request_already_reviewed', 'This membership request has already been reviewed.');
+    }
+
+    if (data.approved) {
+      const settings = await getPublicSettings(client);
+      const amountBdt = settings.membershipFeeBdt > 0 ? settings.membershipFeeBdt : 1000;
+      const year = new Date().getUTCFullYear();
+
+      const existingMem = await client.query<{ id: string }>(
+        `SELECT id FROM memberships WHERE person_id = $1 FOR UPDATE`,
+        [existing.person_id],
+      );
+
+      let membershipId: string;
+      if (existingMem.rows.length > 0) {
+        membershipId = existingMem.rows[0]!.id;
+        await client.query(
+          `UPDATE memberships
+           SET status = 'active',
+               paid_until = (CURRENT_DATE + INTERVAL '1 year')::date,
+               granted_by_person_id = $2,
+               updated_at = NOW()
+           WHERE id = $1`,
+          [membershipId, gsPersonId],
+        );
+      } else {
+        const seqRes = await client.query<{ nextval: string }>(`SELECT nextval('member_code_seq')`);
+        const codeNum = String(Number(seqRes.rows[0]!.nextval)).padStart(4, '0');
+        const memberCode = `SWE-${year}-${codeNum}`;
+        const memIns = await client.query<{ id: string }>(
+          `INSERT INTO memberships (person_id, member_code, status, paid_until, granted_by_person_id)
+           VALUES ($1, $2, 'active', (CURRENT_DATE + INTERVAL '1 year')::date, $3)
+           RETURNING id`,
+          [existing.person_id, memberCode, gsPersonId],
+        );
+        membershipId = memIns.rows[0]!.id;
+      }
+
+      await client.query(
+        `INSERT INTO membership_payments (
+           membership_id, person_id, amount_bdt, payment_method, reference, recorded_by_person_id
+         ) VALUES ($1, $2, $3, 'bank', $4, $5)`,
+        [membershipId, existing.person_id, amountBdt, existing.bank_reference, gsPersonId],
+      );
+
+      await client.query(
+        `UPDATE membership_requests
+         SET status = 'approved',
+             reviewed_by_person_id = $2,
+             reviewed_at = NOW(),
+             updated_at = NOW()
+         WHERE id = $1`,
+        [validId, gsPersonId],
+      );
+
+      await client.query(
+        `INSERT INTO notifications (recipient_person_id, type, title, body, entity_type, entity_id)
+         VALUES ($1, 'membership_approved', 'Membership approved', $2, 'membership', $3)`,
+        [
+          existing.person_id,
+          'Your society membership request was approved by the General Secretary. You can now post and view your Member ID.',
+          membershipId,
+        ],
+      );
+
+      await recordAuditLog(client, {
+        actorPersonId: gsPersonId,
+        action: 'membership_request.approve',
+        targetType: 'membership_request',
+        targetId: validId,
+        metadata: { personId: existing.person_id, membershipId },
+      });
+    } else {
+      const reason = data.rejectReason?.trim() || null;
+      await client.query(
+        `UPDATE membership_requests
+         SET status = 'rejected',
+             reject_reason = $2,
+             reviewed_by_person_id = $3,
+             reviewed_at = NOW(),
+             updated_at = NOW()
+         WHERE id = $1`,
+        [validId, reason, gsPersonId],
+      );
+
+      await client.query(
+        `INSERT INTO notifications (recipient_person_id, type, title, body, entity_type, entity_id)
+         VALUES ($1, 'membership_rejected', 'Membership request rejected', $2, 'membership', $3)`,
+        [
+          existing.person_id,
+          reason
+            ? `Your membership request was rejected by the General Secretary: ${reason}`
+            : 'Your membership request was rejected by the General Secretary. Please verify your bank payment and try again.',
+          validId,
+        ],
+      );
+
+      await recordAuditLog(client, {
+        actorPersonId: gsPersonId,
+        action: 'membership_request.reject',
+        targetType: 'membership_request',
+        targetId: validId,
+        metadata: { personId: existing.person_id, rejectReason: reason },
+      });
+    }
+  }, pool);
+
+  const updatedRes = await pool.query<MembershipRequestDbRow>(
+    `SELECT r.id, r.person_id, p.full_name AS person_name, p.email AS person_email,
+            p.reg_no AS person_reg_no, p.session AS person_session, p.photo_url AS person_photo_url,
+            r.bank_reference, r.status, r.reject_reason, r.reviewed_at, r.created_at
+     FROM membership_requests r
+     JOIN persons p ON p.id = r.person_id
+     WHERE r.id = $1`,
+    [validId],
+  );
+  return mapMembershipRequest(updatedRes.rows[0]!);
 }

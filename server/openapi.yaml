@@ -2660,6 +2660,10 @@ paths:
           in: query
           schema:
             type: boolean
+        - name: role
+          in: query
+          schema:
+            $ref: '#/components/schemas/PersonRole'
         - $ref: '#/components/parameters/CursorParam'
         - $ref: '#/components/parameters/LimitParam'
       responses:

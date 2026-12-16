@@ -317,16 +317,18 @@ class _AdminPersonsScreenState extends ConsumerState<AdminPersonsScreen> {
       ),
     );
 
-    nameCtrl.dispose();
-    emailCtrl.dispose();
-    regCtrl.dispose();
-    sessionCtrl.dispose();
-    deptCtrl.dispose();
-    desigCtrl.dispose();
-    companyCtrl.dispose();
-    jobRoleCtrl.dispose();
-    locationCtrl.dispose();
-    domainCtrl.dispose();
+    Future<void>.delayed(const Duration(milliseconds: 500), () {
+      nameCtrl.dispose();
+      emailCtrl.dispose();
+      regCtrl.dispose();
+      sessionCtrl.dispose();
+      deptCtrl.dispose();
+      desigCtrl.dispose();
+      companyCtrl.dispose();
+      jobRoleCtrl.dispose();
+      locationCtrl.dispose();
+      domainCtrl.dispose();
+    });
     if (saved == true && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -338,9 +340,25 @@ class _AdminPersonsScreenState extends ConsumerState<AdminPersonsScreen> {
 
   Future<void> _openCsvImportSheet() async {
     final csvCtrl = TextEditingController();
+    PersonKind selectedKind = _kindFilter ?? PersonKind.student;
     CsvImportResult? preview;
     bool busy = false;
     String? error;
+
+    String headersFor(PersonKind k) => k == PersonKind.faculty
+        ? 'full_name,email,dept_code,designation'
+        : 'full_name,email,reg_no,session';
+
+    String hintFor(PersonKind k) {
+      switch (k) {
+        case PersonKind.student:
+          return 'full_name,email,reg_no,session\nTahmid Hasan,2023831041@student.sust.edu,2023831041,2023-24';
+        case PersonKind.alumni:
+          return 'full_name,email,reg_no,session\nKazi Tanvir,2019831009@student.sust.edu,2019831009,2019-20';
+        case PersonKind.faculty:
+          return 'full_name,email,dept_code,designation\nDr. Fazle Rabbi,frabbi-swe@sust.edu,swe,Assistant Professor';
+      }
+    }
 
     await showModalBottomSheet<void>(
       context: context,
@@ -361,12 +379,40 @@ class _AdminPersonsScreenState extends ConsumerState<AdminPersonsScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'CSV persons import',
+                  'CSV ${selectedKind.label.toLowerCase()} import',
                   style: Theme.of(ctx).textTheme.headlineMedium,
                 ),
-                const SizedBox(height: AppSpacing.xs),
+                const SizedBox(height: AppSpacing.md),
+                SizedBox(
+                  width: double.infinity,
+                  child: SegmentedButton<PersonKind>(
+                    segments: const [
+                      ButtonSegment(
+                        value: PersonKind.student,
+                        label: Text('Students'),
+                      ),
+                      ButtonSegment(
+                        value: PersonKind.alumni,
+                        label: Text('Alumni'),
+                      ),
+                      ButtonSegment(
+                        value: PersonKind.faculty,
+                        label: Text('Faculty'),
+                      ),
+                    ],
+                    selected: {selectedKind},
+                    onSelectionChanged: busy
+                        ? null
+                        : (selection) => setSheetState(() {
+                              selectedKind = selection.first;
+                              preview = null;
+                              error = null;
+                            }),
+                  ),
+                ),
+                const SizedBox(height: AppSpacing.sm),
                 Text(
-                  'Headers: full_name,kind,email,reg_no,session,dept_code,designation',
+                  'Headers: ${headersFor(selectedKind)}',
                   style: Theme.of(ctx).textTheme.bodySmall,
                 ),
                 const SizedBox(height: AppSpacing.md),
@@ -378,10 +424,9 @@ class _AdminPersonsScreenState extends ConsumerState<AdminPersonsScreen> {
                     preview = null;
                     error = null;
                   }),
-                  decoration: const InputDecoration(
-                    labelText: 'Paste CSV content',
-                    hintText:
-                        'full_name,kind,email,reg_no,session,dept_code,designation\n...',
+                  decoration: InputDecoration(
+                    labelText: 'Paste ${selectedKind.label.toLowerCase()} CSV content',
+                    hintText: hintFor(selectedKind),
                   ),
                 ),
                 if (error != null) ...[
@@ -451,6 +496,7 @@ class _AdminPersonsScreenState extends ConsumerState<AdminPersonsScreen> {
                                       .importPersonsCsv(
                                         csv: csvCtrl.text,
                                         dryRun: true,
+                                        kind: selectedKind,
                                       );
                                   setSheetState(() => preview = res);
                                 } on ApiException catch (e) {
@@ -480,6 +526,7 @@ class _AdminPersonsScreenState extends ConsumerState<AdminPersonsScreen> {
                                       .importPersonsCsv(
                                         csv: csvCtrl.text,
                                         dryRun: false,
+                                        kind: selectedKind,
                                       );
                                   _resetPagination();
                                   ref.invalidate(adminPersonsProvider(_args));
@@ -510,7 +557,9 @@ class _AdminPersonsScreenState extends ConsumerState<AdminPersonsScreen> {
         ),
       ),
     );
-    csvCtrl.dispose();
+    Future<void>.delayed(const Duration(milliseconds: 500), () {
+      csvCtrl.dispose();
+    });
   }
 
   @override

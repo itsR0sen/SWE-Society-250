@@ -110,7 +110,7 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
               items: const [
                 (_FeedFilter.all, 'All'),
                 (_FeedFilter.society, 'Society'),
-                (_FeedFilter.students, 'Students'),
+                (_FeedFilter.students, 'Others'),
               ],
               selected: _filter,
               onChanged: (f) {
