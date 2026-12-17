@@ -485,7 +485,7 @@ class _AlumniOnboardingState extends ConsumerState<AlumniOnboarding> {
       await ref.read(authProvider.notifier).completeOnboarding({
         'fullName': _nameCtrl.text.trim(),
         'regNo': regNo,
-        if (derivedSession != null) 'session': derivedSession,
+        'session': ?derivedSession,
         'company': _companyCtrl.text.trim(),
         'jobRole': _jobRoleCtrl.text.trim(),
         'location': _locationCtrl.text.trim(),

@@ -24,6 +24,7 @@ class _PeopleScreenState extends ConsumerState<PeopleScreen> {
   String? _alumniDomain;
   bool _openToMentorOnly = false;
   String? _facultyDept;
+  String? _selectedCommitteeTermId;
 
   final List<PersonSummary> _extraPeople = [];
   String? _extraCursor;
@@ -118,29 +119,31 @@ class _PeopleScreenState extends ConsumerState<PeopleScreen> {
     final ctrl = TextEditingController(text: _sessionFilter ?? '');
     final chosen = await showDialog<String?>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Filter by session'),
-        content: TextField(
-          controller: ctrl,
-          autofocus: true,
-          decoration: const InputDecoration(
-            labelText: 'Session (e.g. 2023-24)',
-            hintText: 'Leave blank for all batches',
+      builder: (ctx) => OwnedControllers(
+        controllers: [ctrl],
+        child: AlertDialog(
+          title: const Text('Filter by session'),
+          content: TextField(
+            controller: ctrl,
+            autofocus: true,
+            decoration: const InputDecoration(
+              labelText: 'Session (e.g. 2023-24)',
+              hintText: 'Leave blank for all batches',
+            ),
           ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(''),
+              child: const Text('Clear'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()),
+              child: const Text('Apply'),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(''),
-            child: const Text('Clear'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()),
-            child: const Text('Apply'),
-          ),
-        ],
       ),
     );
-    ctrl.dispose();
     if (chosen == null) return;
     setState(() {
       _sessionFilter = chosen.isEmpty ? null : chosen;
@@ -205,13 +208,29 @@ class _PeopleScreenState extends ConsumerState<PeopleScreen> {
   }
 
   Widget _buildCommittee() {
-    final committeeAsync = ref.watch(activeCommitteeProvider);
+    final allTerms = ref.watch(committeeTermsProvider).value ?? const <CommitteeTerm>[];
+    final publicTerms = allTerms
+        .where((t) => t.status == TermStatus.active || t.status == TermStatus.archived)
+        .toList();
+    final selectedId = _selectedCommitteeTermId;
+    final committeeAsync = selectedId != null
+        ? ref.watch(committeeTermProvider(selectedId)).whenData(
+              (d) => (term: d.term as CommitteeTerm?, members: d.members),
+            )
+        : ref.watch(activeCommitteeProvider);
+
     return committeeAsync.when(
       loading: () => const SkeletonList(),
       error: (err, _) => ErrorRetryView(
         title: 'Could not load committee',
         subtitle: err is ApiException ? err.message : null,
-        onRetry: () => ref.invalidate(activeCommitteeProvider),
+        onRetry: () {
+          if (selectedId != null) {
+            ref.invalidate(committeeTermProvider(selectedId));
+          } else {
+            ref.invalidate(activeCommitteeProvider);
+          }
+        },
       ),
       data: (data) {
         final term = data.term;
@@ -220,12 +239,20 @@ class _PeopleScreenState extends ConsumerState<PeopleScreen> {
           return RefreshIndicator(
             color: AppColors.primary,
             onRefresh: () async {
-              ref.invalidate(activeCommitteeProvider);
-              await ref.read(activeCommitteeProvider.future);
+              ref.invalidate(committeeTermsProvider);
+              if (selectedId != null) {
+                ref.invalidate(committeeTermProvider(selectedId));
+                await ref.read(committeeTermProvider(selectedId).future);
+              } else {
+                ref.invalidate(activeCommitteeProvider);
+                await ref.read(activeCommitteeProvider.future);
+              }
             },
             child: ListView(
               physics: const AlwaysScrollableScrollPhysics(),
               children: [
+                if (publicTerms.length > 1)
+                  _buildCommitteeTermSwitcher(publicTerms, term?.id),
                 SizedBox(
                   height: MediaQuery.of(context).size.height * 0.55,
                   child: const EmptyStateView(
@@ -247,12 +274,20 @@ class _PeopleScreenState extends ConsumerState<PeopleScreen> {
         return RefreshIndicator(
           color: AppColors.primary,
           onRefresh: () async {
-            ref.invalidate(activeCommitteeProvider);
-            await ref.read(activeCommitteeProvider.future);
+            ref.invalidate(committeeTermsProvider);
+            if (selectedId != null) {
+              ref.invalidate(committeeTermProvider(selectedId));
+              await ref.read(committeeTermProvider(selectedId).future);
+            } else {
+              ref.invalidate(activeCommitteeProvider);
+              await ref.read(activeCommitteeProvider.future);
+            }
           },
           child: ListView(
             physics: const AlwaysScrollableScrollPhysics(),
             children: [
+              if (publicTerms.length > 1)
+                _buildCommitteeTermSwitcher(publicTerms, term.id),
               SectionHeader(
                 title: term.name,
                 trailing: term.session.isNotEmpty ? term.session : 'Active',
@@ -282,6 +317,37 @@ class _PeopleScreenState extends ConsumerState<PeopleScreen> {
           ),
         );
       },
+    );
+  }
+
+  Widget _buildCommitteeTermSwitcher(
+    List<CommitteeTerm> publicTerms,
+    String? currentTermId,
+  ) {
+    return SizedBox(
+      height: 44,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+        itemCount: publicTerms.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 8),
+        itemBuilder: (_, idx) {
+          final t = publicTerms[idx];
+          final selected = t.id == currentTermId;
+          return ChoiceChip(
+            label: Text(
+              t.status == TermStatus.active ? '${t.session} (Active)' : t.session,
+            ),
+            selected: selected,
+            onSelected: (_) {
+              setState(() {
+                _selectedCommitteeTermId =
+                    t.status == TermStatus.active ? null : t.id;
+              });
+            },
+          );
+        },
+      ),
     );
   }
 

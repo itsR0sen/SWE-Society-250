@@ -36,8 +36,10 @@ Future<bool> showCalendarEditorSheet(
     isScrollControlled: true,
     useSafeArea: true,
     showDragHandle: true,
-    builder: (ctx) => StatefulBuilder(
-      builder: (ctx, setState) => Padding(
+    builder: (ctx) => OwnedControllers(
+      controllers: [titleCtrl, sourceCtrl],
+      child: StatefulBuilder(
+        builder: (ctx, setState) => Padding(
         padding: EdgeInsets.fromLTRB(
           24,
           0,
@@ -159,11 +161,10 @@ Future<bool> showCalendarEditorSheet(
           ),
         ),
       ),
+      ),
     ),
   );
 
-  titleCtrl.dispose();
-  sourceCtrl.dispose();
   return saved ?? false;
 }
 

@@ -66,6 +66,18 @@ class _StepUpDialogState extends State<_StepUpDialog> {
         Navigator.of(context).pop(token);
       }
     } on ApiException catch (e) {
+      if (e.isUnauthorized && e.code != 'invalid_credentials') {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Your session expired. Please sign in again.'),
+            ),
+          );
+          Navigator.of(context).pop(null);
+        }
+        widget.ref.read(authProvider.notifier).handleSessionExpired();
+        return;
+      }
       if (mounted) {
         setState(() => _error = e.message);
       }

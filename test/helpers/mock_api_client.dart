@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:dio/dio.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/misc.dart';
 import 'package:sust_swe_society/core/network/api_client.dart';
 import 'package:sust_swe_society/core/network/token_store.dart';
 import 'package:sust_swe_society/core/providers/app_providers.dart';
@@ -616,7 +616,11 @@ class MockApiServer {
     final path = options.path;
     final query = options.queryParameters;
 
-    if (method == 'GET' && failNextGet) {
+    if (method == 'GET' &&
+        failNextGet &&
+        path != '/api/v1/auth/me' &&
+        path != '/api/v1/settings/public' &&
+        path != '/api/v1/notifications') {
       failNextGet = false;
       return MockHttpResponse(
         503,
@@ -1434,7 +1438,7 @@ class MockApiServer {
     }
     if (method == 'POST' &&
         RegExp(r'^/api/v1/committee/terms/[^/]+/activate$').hasMatch(path)) {
-      final termId = path.split('/')[4];
+      final termId = path.split('/')[5];
       if (callerId != primaryAdminPersonId) {
         return const MockHttpResponse(
           403,

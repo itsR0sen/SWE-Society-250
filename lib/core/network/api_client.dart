@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:io';
 import 'package:dio/dio.dart';
+import 'package:dio/io.dart';
 import 'token_store.dart';
 
 /// Standardized error thrown by [ApiClient] matching the backend
@@ -44,6 +46,15 @@ class ApiClient {
     this.onSessionExpired,
   })  : baseUrl = _normalizeBaseUrl(baseUrl),
         dio = dio ?? Dio() {
+    if (dio == null && this.dio.httpClientAdapter is IOHttpClientAdapter) {
+      (this.dio.httpClientAdapter as IOHttpClientAdapter).createHttpClient =
+          () {
+        final client = HttpClient();
+        client.idleTimeout = const Duration(seconds: 15);
+        return client;
+      };
+    }
+
     this.dio.options = this.dio.options.copyWith(
           baseUrl: this.baseUrl,
           connectTimeout: const Duration(seconds: 12),
@@ -56,59 +67,108 @@ class ApiClient {
     this.dio.interceptors.add(
       InterceptorsWrapper(
         onRequest: (options, handler) async {
-          final skipAuth = options.extra['skipAuth'] == true;
-          if (!skipAuth) {
-            final token = await tokenStore.getAccessToken();
-            if (token != null && token.isNotEmpty) {
-              options.headers['Authorization'] = 'Bearer $token';
+          try {
+            final skipAuth = options.extra['skipAuth'] == true;
+            if (!skipAuth) {
+              final token = await tokenStore.getAccessToken();
+              if (token != null && token.isNotEmpty) {
+                options.headers['Authorization'] = 'Bearer $token';
+              }
             }
-          }
-          final stepUp = options.extra['stepUpToken'];
-          if (stepUp is String && stepUp.isNotEmpty) {
-            options.headers['X-Step-Up'] = stepUp;
-          }
+            final stepUp = options.extra['stepUpToken'];
+            if (stepUp is String && stepUp.isNotEmpty) {
+              options.headers['X-Step-Up'] = stepUp;
+            }
+          } catch (_) {}
           handler.next(options);
         },
         onError: (err, handler) async {
-          final status = err.response?.statusCode;
-          final extra = err.requestOptions.extra;
-          final shouldRefresh = status == 401 &&
-              extra['skipAuth'] != true &&
-              extra['isRefresh'] != true &&
-              extra['retried'] != true;
-
-          if (!shouldRefresh) {
-            handler.next(err);
-            return;
-          }
-
-          final rt = await tokenStore.getRefreshToken();
-          if (rt == null || rt.isEmpty) {
-            handler.next(err);
-            return;
-          }
-
-          final failedAuth = err.requestOptions.headers['Authorization'] as String?;
-          final refreshed = await _refreshSingleFlight(failedAuth: failedAuth);
-          if (!refreshed) {
-            handler.next(err);
-            return;
-          }
-
-          final newToken = await tokenStore.getAccessToken();
-          if (newToken == null || newToken.isEmpty) {
-            handler.next(err);
-            return;
-          }
-
           try {
-            final retryOptions = err.requestOptions;
-            retryOptions.extra = {...retryOptions.extra, 'retried': true};
-            retryOptions.headers['Authorization'] = 'Bearer $newToken';
-            final response = await this.dio.fetch<dynamic>(retryOptions);
-            handler.resolve(response);
-          } on DioException catch (retryErr) {
-            handler.next(retryErr);
+            final extra = err.requestOptions.extra;
+
+            // Retry once on transient stale keep-alive socket resets
+            if (extra['connRetried'] != true && _isStaleSocketError(err)) {
+              try {
+                final retryOpts = err.requestOptions;
+                retryOpts.extra = {...retryOpts.extra, 'connRetried': true};
+                final response = await this.dio.fetch<dynamic>(retryOpts);
+                handler.resolve(response);
+                return;
+              } on DioException catch (retryErr) {
+                err = retryErr;
+              }
+            }
+
+            final status = err.response?.statusCode;
+            final errData = err.response?.data;
+            final errCode = errData is Map ? errData['code'] as String? : null;
+
+            // Wrong password (e.g. step-up / change-password / login) is NOT an expired JWT
+            if (status == 401 && errCode == 'invalid_credentials') {
+              handler.next(err);
+              return;
+            }
+
+            // Explicitly revoked session cannot be refreshed
+            if (status == 401 &&
+                extra['skipAuth'] != true &&
+                errCode == 'token_revoked') {
+              await tokenStore.clear();
+              _notifySessionExpired();
+              handler.next(err);
+              return;
+            }
+
+            final shouldRefresh = status == 401 &&
+                extra['skipAuth'] != true &&
+                extra['isRefresh'] != true &&
+                extra['retried'] != true;
+
+            if (!shouldRefresh) {
+              if (status == 401 && extra['skipAuth'] != true) {
+                await tokenStore.clear();
+                _notifySessionExpired();
+              }
+              handler.next(err);
+              return;
+            }
+
+            final rt = await tokenStore.getRefreshToken();
+            if (rt == null || rt.isEmpty) {
+              await tokenStore.clear();
+              _notifySessionExpired();
+              handler.next(err);
+              return;
+            }
+
+            final failedAuth =
+                err.requestOptions.headers['Authorization'] as String?;
+            final refreshed =
+                await _refreshSingleFlight(failedAuth: failedAuth);
+            if (!refreshed) {
+              handler.next(err);
+              return;
+            }
+
+            final newToken = await tokenStore.getAccessToken();
+            if (newToken == null || newToken.isEmpty) {
+              handler.next(err);
+              return;
+            }
+
+            try {
+              final retryOptions = err.requestOptions;
+              retryOptions.extra = {...retryOptions.extra, 'retried': true};
+              retryOptions.headers['Authorization'] = 'Bearer $newToken';
+              final response = await this.dio.fetch<dynamic>(retryOptions);
+              handler.resolve(response);
+              return;
+            } on DioException catch (retryErr) {
+              handler.next(retryErr);
+              return;
+            }
+          } catch (_) {
+            handler.next(err);
           }
         },
       ),
@@ -121,29 +181,54 @@ class ApiClient {
     return trimmed.replaceAll(RegExp(r'/+$'), '');
   }
 
+  static bool _isStaleSocketError(DioException err) {
+    if (err.response != null) return false;
+    if (err.type != DioExceptionType.connectionError &&
+        err.type != DioExceptionType.unknown) {
+      return false;
+    }
+    final msg = '${err.error ?? ''} ${err.message ?? ''}'.toLowerCase();
+    return msg.contains('connection closed before full header') ||
+        msg.contains('connection reset by peer') ||
+        msg.contains('broken pipe') ||
+        msg.contains('software caused connection abort');
+  }
+
+  void _notifySessionExpired() {
+    final cb = onSessionExpired;
+    if (cb == null) return;
+    scheduleMicrotask(() {
+      try {
+        cb();
+      } catch (_) {}
+    });
+  }
+
   Future<bool> _refreshSingleFlight({String? failedAuth}) async {
     final inFlight = _refreshCompleter;
     if (inFlight != null) {
       return inFlight.future;
     }
 
-    // If a sibling request already refreshed the token before we entered, reuse it.
-    final currentAccess = await tokenStore.getAccessToken();
-    if (currentAccess != null &&
-        currentAccess.isNotEmpty &&
-        failedAuth != null &&
-        'Bearer $currentAccess' != failedAuth) {
-      return true;
-    }
-
+    // Lock synchronously BEFORE any await to prevent concurrent refresh-token reuse
     final completer = Completer<bool>();
     _refreshCompleter = completer;
 
     try {
+      // If a sibling request already refreshed the token before we locked, reuse it.
+      final currentAccess = await tokenStore.getAccessToken();
+      if (currentAccess != null &&
+          currentAccess.isNotEmpty &&
+          failedAuth != null &&
+          'Bearer $currentAccess' != failedAuth) {
+        completer.complete(true);
+        return true;
+      }
+
       final refreshToken = await tokenStore.getRefreshToken();
       if (refreshToken == null || refreshToken.isEmpty) {
         await tokenStore.clear();
-        onSessionExpired?.call();
+        _notifySessionExpired();
         completer.complete(false);
         return false;
       }
@@ -162,7 +247,7 @@ class ApiClient {
           newRefresh == null ||
           newRefresh.isEmpty) {
         await tokenStore.clear();
-        onSessionExpired?.call();
+        _notifySessionExpired();
         completer.complete(false);
         return false;
       }
@@ -175,7 +260,7 @@ class ApiClient {
       return true;
     } catch (_) {
       await tokenStore.clear();
-      onSessionExpired?.call();
+      _notifySessionExpired();
       completer.complete(false);
       return false;
     } finally {

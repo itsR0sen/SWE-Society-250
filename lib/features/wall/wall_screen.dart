@@ -95,8 +95,10 @@ class _WallScreenState extends ConsumerState<WallScreen> {
       isScrollControlled: true,
       useSafeArea: true,
       showDragHandle: true,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setSheetState) => Padding(
+      builder: (ctx) => OwnedControllers(
+        controllers: [titleCtrl, peopleCtrl, descCtrl, imageCtrl],
+        child: StatefulBuilder(
+          builder: (ctx, setSheetState) => Padding(
           padding: EdgeInsets.fromLTRB(
             24,
             0,
@@ -262,13 +264,9 @@ class _WallScreenState extends ConsumerState<WallScreen> {
             ),
           ),
         ),
+        ),
       ),
-    ).whenComplete(() {
-      titleCtrl.dispose();
-      peopleCtrl.dispose();
-      descCtrl.dispose();
-      imageCtrl.dispose();
-    });
+    );
   }
 
   @override

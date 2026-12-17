@@ -439,3 +439,33 @@ class SectionHeader extends StatelessWidget {
     );
   }
 }
+
+/// Disposes [controllers] only when this widget leaves the tree (e.g., after a
+/// modal bottom sheet or dialog finishes its exit animation), preventing
+/// "TextEditingController was used after being disposed" crashes.
+class OwnedControllers extends StatefulWidget {
+  final List<ChangeNotifier> controllers;
+  final Widget child;
+
+  const OwnedControllers({
+    super.key,
+    required this.controllers,
+    required this.child,
+  });
+
+  @override
+  State<OwnedControllers> createState() => _OwnedControllersState();
+}
+
+class _OwnedControllersState extends State<OwnedControllers> {
+  @override
+  void dispose() {
+    for (final c in widget.controllers) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}

@@ -33,8 +33,10 @@ class AdminPostQueueScreen extends ConsumerWidget {
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setState) => Padding(
+      builder: (ctx) => OwnedControllers(
+        controllers: [customCtrl],
+        child: StatefulBuilder(
+          builder: (ctx, setState) => Padding(
           padding: EdgeInsets.fromLTRB(
             24,
             0,
@@ -92,9 +94,9 @@ class AdminPostQueueScreen extends ConsumerWidget {
             ],
           ),
         ),
+        ),
       ),
     );
-    customCtrl.dispose();
     if (reason == null) return;
     try {
       await ref.read(appRepositoryProvider).updatePost(
@@ -658,8 +660,10 @@ class _AdminMembershipsScreenState
       isScrollControlled: true,
       useSafeArea: true,
       showDragHandle: true,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setSheetState) => Padding(
+      builder: (ctx) => OwnedControllers(
+        controllers: [personSearchCtrl, amountCtrl, refCtrl],
+        child: StatefulBuilder(
+          builder: (ctx, setSheetState) => Padding(
           padding: EdgeInsets.fromLTRB(
             24,
             0,
@@ -859,12 +863,9 @@ class _AdminMembershipsScreenState
             ),
           ),
         ),
+        ),
       ),
     );
-
-    personSearchCtrl.dispose();
-    amountCtrl.dispose();
-    refCtrl.dispose();
   }
 
   @override

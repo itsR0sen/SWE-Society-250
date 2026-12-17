@@ -107,8 +107,21 @@ class _AdminPersonsScreenState extends ConsumerState<AdminPersonsScreen> {
       isScrollControlled: true,
       useSafeArea: true,
       showDragHandle: true,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setSheetState) => Padding(
+      builder: (ctx) => OwnedControllers(
+        controllers: [
+          nameCtrl,
+          emailCtrl,
+          regCtrl,
+          sessionCtrl,
+          deptCtrl,
+          desigCtrl,
+          companyCtrl,
+          jobRoleCtrl,
+          locationCtrl,
+          domainCtrl,
+        ],
+        child: StatefulBuilder(
+          builder: (ctx, setSheetState) => Padding(
           padding: EdgeInsets.fromLTRB(
             24,
             0,
@@ -314,19 +327,10 @@ class _AdminPersonsScreenState extends ConsumerState<AdminPersonsScreen> {
             ),
           ),
         ),
+        ),
       ),
     );
 
-    nameCtrl.dispose();
-    emailCtrl.dispose();
-    regCtrl.dispose();
-    sessionCtrl.dispose();
-    deptCtrl.dispose();
-    desigCtrl.dispose();
-    companyCtrl.dispose();
-    jobRoleCtrl.dispose();
-    locationCtrl.dispose();
-    domainCtrl.dispose();
     if (saved == true && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -347,21 +351,23 @@ class _AdminPersonsScreenState extends ConsumerState<AdminPersonsScreen> {
       isScrollControlled: true,
       useSafeArea: true,
       showDragHandle: true,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setSheetState) => Padding(
-          padding: EdgeInsets.fromLTRB(
-            24,
-            0,
-            24,
-            MediaQuery.of(ctx).viewInsets.bottom + 24,
-          ),
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'CSV persons import',
+      builder: (ctx) => OwnedControllers(
+        controllers: [csvCtrl],
+        child: StatefulBuilder(
+          builder: (ctx, setSheetState) => Padding(
+            padding: EdgeInsets.fromLTRB(
+              24,
+              0,
+              24,
+              MediaQuery.of(ctx).viewInsets.bottom + 24,
+            ),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'CSV persons import',
                   style: Theme.of(ctx).textTheme.headlineMedium,
                 ),
                 const SizedBox(height: AppSpacing.xs),
@@ -508,9 +514,9 @@ class _AdminPersonsScreenState extends ConsumerState<AdminPersonsScreen> {
             ),
           ),
         ),
+        ),
       ),
     );
-    csvCtrl.dispose();
   }
 
   @override

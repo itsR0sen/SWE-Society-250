@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 /// Abstraction over persisted auth tokens so production uses
@@ -17,37 +18,81 @@ class SecureTokenStore implements TokenStore {
   static const _refreshKey = 'swe_refresh_token';
 
   final FlutterSecureStorage _storage;
+  String? _cachedAccess;
+  String? _cachedRefresh;
+  bool _hydrated = false;
+  Future<void> _queue = Future<void>.value();
 
-  const SecureTokenStore({FlutterSecureStorage? storage})
+  SecureTokenStore({FlutterSecureStorage? storage})
       : _storage = storage ??
             const FlutterSecureStorage(
               aOptions: AndroidOptions(encryptedSharedPreferences: true),
             );
 
-  @override
-  Future<String?> getAccessToken() => _storage.read(key: _accessKey);
+  Future<T> _enqueue<T>(Future<T> Function() action) {
+    final completer = Completer<T>();
+    _queue = _queue.then((_) async {
+      try {
+        completer.complete(await action());
+      } catch (e, st) {
+        completer.completeError(e, st);
+      }
+    });
+    return completer.future;
+  }
+
+  Future<void> _ensureHydrated() async {
+    if (_hydrated) return;
+    try {
+      _cachedAccess = await _storage.read(key: _accessKey);
+      _cachedRefresh = await _storage.read(key: _refreshKey);
+    } catch (_) {
+      _cachedAccess = null;
+      _cachedRefresh = null;
+      try {
+        await _storage.deleteAll();
+      } catch (_) {}
+    }
+    _hydrated = true;
+  }
 
   @override
-  Future<String?> getRefreshToken() => _storage.read(key: _refreshKey);
+  Future<String?> getAccessToken() => _enqueue(() async {
+        await _ensureHydrated();
+        return _cachedAccess;
+      });
+
+  @override
+  Future<String?> getRefreshToken() => _enqueue(() async {
+        await _ensureHydrated();
+        return _cachedRefresh;
+      });
 
   @override
   Future<void> saveTokens({
     required String accessToken,
     required String refreshToken,
-  }) async {
-    await Future.wait([
-      _storage.write(key: _accessKey, value: accessToken),
-      _storage.write(key: _refreshKey, value: refreshToken),
-    ]);
-  }
+  }) =>
+      _enqueue(() async {
+        _cachedAccess = accessToken;
+        _cachedRefresh = refreshToken;
+        _hydrated = true;
+        try {
+          await _storage.write(key: _accessKey, value: accessToken);
+          await _storage.write(key: _refreshKey, value: refreshToken);
+        } catch (_) {}
+      });
 
   @override
-  Future<void> clear() async {
-    await Future.wait([
-      _storage.delete(key: _accessKey),
-      _storage.delete(key: _refreshKey),
-    ]);
-  }
+  Future<void> clear() => _enqueue(() async {
+        _cachedAccess = null;
+        _cachedRefresh = null;
+        _hydrated = true;
+        try {
+          await _storage.delete(key: _accessKey);
+          await _storage.delete(key: _refreshKey);
+        } catch (_) {}
+      });
 }
 
 class InMemoryTokenStore implements TokenStore {
@@ -57,8 +102,8 @@ class InMemoryTokenStore implements TokenStore {
   InMemoryTokenStore({
     String? accessToken,
     String? refreshToken,
-  })  : _accessToken = accessToken,
-        _refreshToken = refreshToken;
+  })  : _accessToken = accessToken, // ignore: prefer_initializing_formals
+        _refreshToken = refreshToken; // ignore: prefer_initializing_formals
 
   @override
   Future<String?> getAccessToken() async => _accessToken;

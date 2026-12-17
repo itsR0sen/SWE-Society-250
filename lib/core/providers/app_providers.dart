@@ -16,7 +16,7 @@ final apiBaseUrlProvider = Provider<String>((ref) {
 });
 
 final tokenStoreProvider = Provider<TokenStore>((ref) {
-  return const SecureTokenStore();
+  return SecureTokenStore();
 });
 
 final apiClientProvider = Provider<ApiClient>((ref) {
@@ -26,7 +26,9 @@ final apiClientProvider = Provider<ApiClient>((ref) {
     baseUrl: baseUrl,
     tokenStore: tokenStore,
     onSessionExpired: () {
-      ref.read(authProvider.notifier).handleSessionExpired();
+      if (ref.mounted) {
+        ref.read(authProvider.notifier).handleSessionExpired();
+      }
     },
   );
 });
@@ -243,7 +245,7 @@ class AuthNotifier extends AsyncNotifier<AppUser?> {
   void handleSessionExpired() {
     if (!ref.mounted) return;
     ref.read(pendingVerificationEmailProvider.notifier).setEmail(null);
-    if (state.value != null) {
+    if (state.value != null || state.hasError) {
       state = const AsyncData(null);
     }
   }
@@ -495,6 +497,7 @@ final committeeTermsProvider = FutureProvider<List<CommitteeTerm>>((ref) async {
 final committeeTermProvider = FutureProvider.family<
     ({CommitteeTerm term, List<CommitteeMember> members}),
     String>((ref, termId) async {
+  ref.watch(authProvider);
   return ref.watch(appRepositoryProvider).getCommitteeTerm(termId);
 });
 

@@ -15,6 +15,8 @@ async function startServer(): Promise<void> {
   const server = app.listen(env.PORT, '0.0.0.0', () => {
     logger.info({ port: env.PORT, env: env.NODE_ENV }, 'SUST SWE Society API listening');
   });
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 66_000;
 
   let shuttingDown = false;
   const shutdown = (signal: string) => {

@@ -86,7 +86,14 @@ class ProfileScreen extends ConsumerWidget {
       body: RefreshIndicator(
         color: AppColors.primary,
         onRefresh: () async {
-          await ref.read(authProvider.notifier).refreshUser();
+          try {
+            await ref.read(authProvider.notifier).refreshUser();
+          } on ApiException catch (e) {
+            if (context.mounted) {
+              ScaffoldMessenger.of(context)
+                  .showSnackBar(SnackBar(content: Text(e.message)));
+            }
+          }
           ref.invalidate(myMembershipProvider);
           ref.invalidate(myPostsProvider);
           ref.invalidate(connectionsProvider);

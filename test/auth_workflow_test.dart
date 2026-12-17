@@ -120,7 +120,11 @@ void main() {
       // StudentOnboarding
       expect(find.text('Student profile'), findsOneWidget);
       expect(find.textContaining('2023831042'), findsWidgets);
-      await tester.drag(find.byType(ListView), const Offset(0, -500));
+      await tester.scrollUntilVisible(
+        find.widgetWithText(FilledButton, 'Finish setup'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
       await tester.pumpAndSettle();
       await tester.tap(find.widgetWithText(FilledButton, 'Finish setup'));
       await tester.pumpAndSettle();
@@ -180,7 +184,11 @@ void main() {
         find.widgetWithText(TextFormField, 'Designation *'),
         'Lecturer',
       );
-      await tester.drag(find.byType(ListView), const Offset(0, -500));
+      await tester.scrollUntilVisible(
+        find.widgetWithText(FilledButton, 'Finish setup'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
       await tester.pumpAndSettle();
       await tester.tap(find.widgetWithText(FilledButton, 'Finish setup'));
       await tester.pumpAndSettle();

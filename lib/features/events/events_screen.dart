@@ -34,8 +34,17 @@ Future<bool> showEventEditorSheet(
     isScrollControlled: true,
     useSafeArea: true,
     showDragHandle: true,
-    builder: (ctx) => StatefulBuilder(
-      builder: (ctx, setState) {
+    builder: (ctx) => OwnedControllers(
+      controllers: [
+        titleCtrl,
+        venueCtrl,
+        orgCtrl,
+        descCtrl,
+        coverCtrl,
+        regCtrl,
+      ],
+      child: StatefulBuilder(
+        builder: (ctx, setState) {
         Future<void> pickDateTime() async {
           final d = await showDatePicker(
             context: ctx,
@@ -188,15 +197,10 @@ Future<bool> showEventEditorSheet(
           ),
         );
       },
+      ),
     ),
   );
 
-  titleCtrl.dispose();
-  venueCtrl.dispose();
-  orgCtrl.dispose();
-  descCtrl.dispose();
-  coverCtrl.dispose();
-  regCtrl.dispose();
   return saved ?? false;
 }
 

@@ -34,8 +34,6 @@ import '../widgets/app_shell.dart';
 import '../widgets/common_widgets.dart';
 import '../widgets/swe_wordmark.dart';
 
-final _rootNavigatorKey = GlobalKey<NavigatorState>();
-
 class _RouterNotifier extends ChangeNotifier {
   _RouterNotifier(Ref ref) {
     ref.listen<AsyncValue<AppUser?>>(authProvider, (_, _) {
@@ -60,11 +58,12 @@ const _authGateRoutes = {
 };
 
 final appRouterProvider = Provider<GoRouter>((ref) {
+  final rootNavigatorKey = GlobalKey<NavigatorState>();
   final notifier = _RouterNotifier(ref);
   ref.onDispose(notifier.dispose);
 
   return GoRouter(
-    navigatorKey: _rootNavigatorKey,
+    navigatorKey: rootNavigatorKey,
     initialLocation: '/splash',
     refreshListenable: notifier,
     redirect: (context, state) {
@@ -184,19 +183,19 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         ],
       ),
       GoRoute(
-        parentNavigatorKey: _rootNavigatorKey,
+        parentNavigatorKey: rootNavigatorKey,
         path: '/notifications',
         builder: (_, _) => const NotificationsScreen(),
       ),
       GoRoute(
-        parentNavigatorKey: _rootNavigatorKey,
+        parentNavigatorKey: rootNavigatorKey,
         path: '/feed/post/:id',
         builder: (_, state) => PostDetailScreen(
           postId: state.pathParameters['id']!,
         ),
       ),
       GoRoute(
-        parentNavigatorKey: _rootNavigatorKey,
+        parentNavigatorKey: rootNavigatorKey,
         path: '/people/committee/:id',
         builder: (_, state) {
           final extra = state.extra;
@@ -221,7 +220,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         },
       ),
       GoRoute(
-        parentNavigatorKey: _rootNavigatorKey,
+        parentNavigatorKey: rootNavigatorKey,
         path: '/people/user/:personId',
         builder: (_, state) => PersonProfileScreen(
           personId: state.pathParameters['personId']!,
@@ -231,12 +230,12 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         ),
       ),
       GoRoute(
-        parentNavigatorKey: _rootNavigatorKey,
+        parentNavigatorKey: rootNavigatorKey,
         path: '/people/connections',
         builder: (_, _) => const ConnectionsScreen(),
       ),
       GoRoute(
-        parentNavigatorKey: _rootNavigatorKey,
+        parentNavigatorKey: rootNavigatorKey,
         path: '/events/detail/:id',
         builder: (_, state) {
           final extra = state.extra;
@@ -259,59 +258,66 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         },
       ),
       GoRoute(
-        parentNavigatorKey: _rootNavigatorKey,
+        parentNavigatorKey: rootNavigatorKey,
         path: '/events/calendar',
         builder: (_, _) => const AcademicCalendarScreen(),
       ),
       GoRoute(
-        parentNavigatorKey: _rootNavigatorKey,
+        parentNavigatorKey: rootNavigatorKey,
         path: '/complaints/raise',
         builder: (_, _) => const RaiseConcernScreen(),
       ),
       GoRoute(
-        parentNavigatorKey: _rootNavigatorKey,
+        parentNavigatorKey: rootNavigatorKey,
         path: '/complaints/track',
         builder: (_, state) => TrackConcernScreen(
           initialCode: state.extra as String?,
         ),
       ),
       GoRoute(
-        parentNavigatorKey: _rootNavigatorKey,
+        parentNavigatorKey: rootNavigatorKey,
         path: '/profile/edit',
         builder: (_, _) => const EditProfileScreen(),
       ),
       GoRoute(
-        parentNavigatorKey: _rootNavigatorKey,
+        parentNavigatorKey: rootNavigatorKey,
         path: '/profile/id-card',
         builder: (_, _) => const MemberIdScreen(),
       ),
       GoRoute(
-        parentNavigatorKey: _rootNavigatorKey,
+        parentNavigatorKey: rootNavigatorKey,
         path: '/profile/my-posts',
         builder: (_, _) => const MyPostsScreen(),
       ),
       GoRoute(
-        parentNavigatorKey: _rootNavigatorKey,
+        parentNavigatorKey: rootNavigatorKey,
         path: '/profile/security',
         builder: (_, _) => const AccountSecurityScreen(),
       ),
       GoRoute(
-        parentNavigatorKey: _rootNavigatorKey,
+        parentNavigatorKey: rootNavigatorKey,
         path: '/admin',
         builder: (_, _) => const AdminConsoleScreen(),
       ),
       GoRoute(
-        parentNavigatorKey: _rootNavigatorKey,
+        parentNavigatorKey: rootNavigatorKey,
         path: '/admin/persons',
         builder: (_, _) => const AdminPersonsScreen(),
       ),
       GoRoute(
-        parentNavigatorKey: _rootNavigatorKey,
+        parentNavigatorKey: rootNavigatorKey,
         path: '/admin/committees',
         builder: (_, _) => const AdminCommitteesScreen(),
       ),
       GoRoute(
-        parentNavigatorKey: _rootNavigatorKey,
+        parentNavigatorKey: rootNavigatorKey,
+        path: '/admin/committees/:termId',
+        builder: (_, state) => AdminCommitteeTermDetailScreen(
+          termId: state.pathParameters['termId']!,
+        ),
+      ),
+      GoRoute(
+        parentNavigatorKey: rootNavigatorKey,
         path: '/admin/settings',
         builder: (_, _) => const AdminSettingsScreen(),
       ),

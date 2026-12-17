@@ -21,6 +21,7 @@ void main() {
 
       await tester.pumpWidget(
         ProviderScope(
+          retry: (_, _) => null,
           overrides: server.providerOverrides(),
           child: const SustSweSocietyApp(),
         ),
@@ -76,6 +77,7 @@ void main() {
 
       await tester.pumpWidget(
         ProviderScope(
+          retry: (_, _) => null,
           overrides: server.providerOverrides(),
           child: const SustSweSocietyApp(),
         ),
@@ -94,6 +96,7 @@ void main() {
 
       await tester.pumpWidget(
         ProviderScope(
+          retry: (_, _) => null,
           overrides: server.providerOverrides(),
           child: const SustSweSocietyApp(),
         ),
@@ -294,6 +297,7 @@ void main() {
 
       await tester.pumpWidget(
         ProviderScope(
+          retry: (_, _) => null,
           overrides: server.providerOverrides(),
           child: const SustSweSocietyApp(),
         ),
@@ -392,6 +396,7 @@ void main() {
       await tester.ensureVisible(
         find.widgetWithText(FilledButton, 'Update password'),
       );
+      await tester.pumpAndSettle();
       await tester.tap(find.widgetWithText(FilledButton, 'Update password'));
       await tester.pumpAndSettle();
 

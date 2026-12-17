@@ -15,6 +15,7 @@ Future<void> main() async {
 
   runApp(
     ProviderScope(
+      retry: (_, _) => null,
       overrides: [
         apiBaseUrlProvider.overrideWithValue(_apiBaseUrl),
       ],

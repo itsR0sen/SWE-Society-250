@@ -31,6 +31,9 @@ export interface CommitteeTerm {
   endsAt: string | null;
   activatedAt: string | null;
   archivedAt: string | null;
+  gsPersonId: string | null;
+  gsName: string | null;
+  memberCount: number;
   createdAt: string;
 }
 
@@ -84,6 +87,9 @@ interface TermDbRow {
   ends_at: string | null;
   activated_at: Date | string | null;
   archived_at: Date | string | null;
+  gs_person_id?: string | null;
+  gs_name?: string | null;
+  member_count?: number | string | null;
   created_at: Date | string;
 }
 
@@ -123,7 +129,12 @@ function mapPosition(row: PositionDbRow): CommitteePosition {
   };
 }
 
-function mapTerm(row: TermDbRow): CommitteeTerm {
+function mapTerm(row: TermDbRow, members?: CommitteeMember[]): CommitteeTerm {
+  const gs = members?.find((m) => m.isGs);
+  const memberCount =
+    members !== undefined
+      ? members.length
+      : Number(row.member_count ?? 0);
   return {
     id: row.id,
     name: row.name,
@@ -133,6 +144,9 @@ function mapTerm(row: TermDbRow): CommitteeTerm {
     endsAt: row.ends_at,
     activatedAt: toIsoNullable(row.activated_at),
     archivedAt: toIsoNullable(row.archived_at),
+    gsPersonId: gs ? gs.personId : (row.gs_person_id ?? null),
+    gsName: gs ? gs.personName : (row.gs_name ?? null),
+    memberCount,
     createdAt:
       row.created_at instanceof Date
         ? row.created_at.toISOString()
@@ -224,21 +238,46 @@ export async function getActiveCommittee(
   }
   const members = await loadTermMembers(db, row.id);
   return {
-    ...mapTerm(row),
+    ...mapTerm(row, members),
     members,
   };
 }
 
 export async function listCommitteeTerms(db: DbQueryable): Promise<CommitteeTerm[]> {
   const res = await db.query<TermDbRow>(
-    `SELECT ${TERM_SELECT_COLS}
-     FROM committee_terms
+    `SELECT
+       ct.id,
+       ct.name,
+       ct.session,
+       ct.status,
+       TO_CHAR(ct.starts_at, 'YYYY-MM-DD') AS starts_at,
+       TO_CHAR(ct.ends_at, 'YYYY-MM-DD') AS ends_at,
+       ct.activated_at,
+       ct.archived_at,
+       ct.created_at,
+       COALESCE(mc.cnt, 0)::int AS member_count,
+       gs.person_id AS gs_person_id,
+       gs.full_name AS gs_name
+     FROM committee_terms ct
+     LEFT JOIN (
+       SELECT term_id, COUNT(*)::int AS cnt
+       FROM committee_members
+       GROUP BY term_id
+     ) mc ON mc.term_id = ct.id
+     LEFT JOIN LATERAL (
+       SELECT cm.person_id, p.full_name
+       FROM committee_members cm
+       JOIN committee_positions cp ON cp.id = cm.position_id
+       JOIN persons p ON p.id = cm.person_id
+       WHERE cm.term_id = ct.id AND cp.is_gs = TRUE
+       LIMIT 1
+     ) gs ON TRUE
      ORDER BY
-       CASE status WHEN 'active' THEN 0 WHEN 'draft' THEN 1 ELSE 2 END,
-       COALESCE(starts_at, created_at::date) DESC,
-       created_at DESC`,
+       CASE ct.status WHEN 'active' THEN 0 WHEN 'draft' THEN 1 ELSE 2 END,
+       COALESCE(ct.starts_at, ct.created_at::date) DESC,
+       ct.created_at DESC`,
   );
-  return res.rows.map(mapTerm);
+  return res.rows.map((row) => mapTerm(row));
 }
 
 export async function getCommitteeTermById(
@@ -258,7 +297,7 @@ export async function getCommitteeTermById(
   }
   const members = await loadTermMembers(db, row.id);
   return {
-    ...mapTerm(row),
+    ...mapTerm(row, members),
     members,
   };
 }
@@ -652,16 +691,14 @@ export async function activateCommitteeTerm(
       );
     }
 
-    // Step 5: Archive prior active term if present
-    if (fromTermId !== null) {
-      await client.query(
-        `UPDATE committee_terms
-         SET status = 'archived',
-             archived_at = NOW()
-         WHERE id = $1`,
-        [fromTermId],
-      );
-    }
+    // Step 5: Archive any prior active term cleanly
+    await client.query(
+      `UPDATE committee_terms
+       SET status = 'archived',
+           archived_at = NOW()
+       WHERE status = 'active' AND id <> $1`,
+      [validTermId],
+    );
 
     // Step 6: Activate target term
     const activatedTermRes = await client.query<TermDbRow>(

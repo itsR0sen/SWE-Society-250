@@ -91,12 +91,33 @@ export function createMailer(options: CreateMailerOptions = {}): Mailer {
         'SUST SWE Society',
       ].join('\n');
 
-      await transporter.sendMail({
-        from: env.SMTP_FROM,
-        to: normalizedTo,
-        subject,
-        text,
-      });
+      try {
+        await transporter.sendMail({
+          from: env.SMTP_FROM,
+          to: normalizedTo,
+          subject,
+          text,
+        });
+      } catch (err) {
+        const code = (err as { code?: string } | null)?.code;
+        const message = err instanceof Error ? err.message : '';
+        const isConnRefused =
+          code === 'ECONNREFUSED' ||
+          code === 'ESOCKET' ||
+          code === 'ECONNECTION' ||
+          message.includes('ECONNREFUSED');
+        const isLocalDevSmtp =
+          env.NODE_ENV === 'development' &&
+          (env.SMTP_HOST === 'localhost' || env.SMTP_HOST === '127.0.0.1') &&
+          isConnRefused;
+        if (isLocalDevSmtp) {
+          console.warn(
+            `[DEV MAIL FALLBACK] SMTP ${env.SMTP_HOST}:${env.SMTP_PORT} unreachable. OTP for ${normalizedTo} (${purpose}): ${otp}`,
+          );
+        } else {
+          throw err;
+        }
+      }
 
       if (shouldCapture) {
         const entry: CapturedOtpEmail = {
